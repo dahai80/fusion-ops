@@ -194,6 +194,7 @@ ops store; the blackbox probe stays on the Mac.** One store
 |---|---|---|---|
 | ops store | VPS PG `fusion_ops` | PostgreSQL 16 | gateway emitter + jobs + probe all write here |
 | `fusion-ops` API server | VPS `127.0.0.1:11400` | systemd `fusion-ops.service` | healthz + threshold API |
+| `fusion-artifacts-engine` | VPS `127.0.0.1:11451` | systemd `fusion-artifacts-engine.service` | JSON-RPC artifact store (issue #22); gateway proxies `/api/v1/artifacts` here |
 | retention job | VPS | systemd timer, daily 03:30 | `fusion-ops-retention.{service,timer}` |
 | cluster job | VPS | systemd timer, hourly | `fusion-ops-cluster.{service,timer}` |
 | blackbox probe | Mac | launchd `com.fusion.ops-probe` | true off-VPS vantage; 5-min daemon |
@@ -207,6 +208,36 @@ root:ops 640) holds the app-role DSN; the Mac-side copy is `~/.fusion-ops/env`
 (600). Passwords are generated locally into `deploy/env/` (git-ignored) and
 never committed. Re-running the script upgrades in place and never overwrites
 the env file.
+
+### fusion-artifacts-engine (issue #22)
+
+Runs on the VPS as `fusion-artifacts-engine.service` (systemd, port 11451,
+localhost bind; public traffic only through the gateway's artifacts proxy).
+Engine source lives in the `fusion-artifacts-engine` repo — synced to
+`/opt/fusion-artifacts-engine` and installed with its own venv
+(`pip install -e .`), so `deploy-vps.sh` only ships the unit file
+(`deploy/fusion-artifacts-engine.service`) and enables the service; the
+engine code itself is upgraded by re-running the rsync + pip install from
+that repo.
+
+Config: `/opt/fusion-artifacts-engine/env/engine.env` (root:ops 640) holds
+`FUSION_ARTIFACTS_HOST=127.0.0.1`, `FUSION_ARTIFACTS_PORT=11451`,
+`FUSION_ARTIFACTS_API_KEY` (generated once, 48 hex chars) and
+`FUSION_ARTIFACTS_DATA_DIR=/opt/fusion-artifacts-engine/data`. The gateway
+reads the same key from `/opt/fusion-gateway/.env`
+(`FUSION_ARTIFACTS_URL=http://127.0.0.1:11451` +
+`FUSION_ARTIFACTS_API_KEY`) — rotate by editing both files and restarting
+both units.
+
+Verify:
+```bash
+curl -s -X POST http://127.0.0.1:11451 -H "Content-Type: application/json" \
+  -H "X-API-Key: $KEY" -d '{"jsonrpc":"2.0","method":"ping","id":1}'
+# {"jsonrpc": "2.0", "id": 1, "result": {"pong": true, ...}}
+```
+Unauthenticated requests return 401; a gateway session reaching
+`/api/v1/artifacts` gets `session_required`-style auth errors instead of
+`502 upstream_error` once the engine is up.
 
 Mac probe install (one-off):
 ```bash

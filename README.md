@@ -61,6 +61,12 @@ job outputs.
 Details, Mac probe install and the alert-channel status:
 `docs/operations.md` § Deployment topology.
 
+The VPS also hosts `fusion-artifacts-engine` (issue #22, port 11451,
+localhost-only JSON-RPC artifact store; source lives in the
+`fusion-artifacts-engine` repo, `deploy-vps.sh` ships its systemd unit and
+enables the service). The gateway proxies `/api/v1/artifacts` to it with a
+shared API key — see `docs/operations.md` § fusion-artifacts-engine.
+
 ## Schema v1
 
 - `ops_events` — operational events (gateway/identity/commerce/cowork/autotest/support/ops/broker); indexed `(source, ts)`, `(event_type, ts)`
