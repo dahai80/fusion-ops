@@ -1,0 +1,17 @@
+[Unit]
+Description=Fusion Artifacts Engine (JSON-RPC artifact store, port 11451)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ops
+EnvironmentFile=/opt/fusion-artifacts-engine/env/engine.env
+WorkingDirectory=/opt/fusion-artifacts-engine
+ExecStart=/opt/fusion-artifacts-engine/.venv/bin/fusion-artifacts-engine start
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

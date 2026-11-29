@@ -26,6 +26,7 @@ install -m 644 "$STAGE"/deploy/fusion-ops.service \
                "$STAGE"/deploy/fusion-ops-cluster.timer \
                "$STAGE"/deploy/fusion-ops-clean.service \
                "$STAGE"/deploy/fusion-ops-clean.timer \
+               "$STAGE"/deploy/fusion-artifacts-engine.service \
                /etc/systemd/system/
 
 # Cleanup policy is operator-owned after first install: never overwritten.

@@ -45,6 +45,8 @@ TLS 探测在剩余有效期 <14 天时 FAIL；判定状态从 ops_events 历史
 
 细节、Mac 探测安装与告警通道状态见 `docs/operations.md` § Deployment topology。
 
+VPS 上还托管 `fusion-artifacts-engine`（issue #22，端口 11451，仅本机绑定的 JSON-RPC artifact 存储；源码在 `fusion-artifacts-engine` 仓库，`deploy-vps.sh` 负责下发 systemd unit 并启用服务）。网关通过共享 API key 把 `/api/v1/artifacts` 代理到该服务——详见 `docs/operations.md` § fusion-artifacts-engine。
+
 ## Schema v1
 
 - `ops_events` — 运营事件（gateway/identity/commerce/cowork/autotest/support/ops/broker）；索引 `(source, ts)`、`(event_type, ts)`
