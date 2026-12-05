@@ -47,6 +47,6 @@ echo "deploy: one-shot migrate as postgres admin (tracks schema_migrations on pr
 ssh "$VPS" "sudo -u postgres env FUSION_OPS_DATABASE_URL='host=/var/run/postgresql dbname=fusion_ops sslmode=disable' /opt/fusion-ops/bin/migrate -dir /opt/fusion-ops/migrations"
 
 echo "deploy: enable + start service and timers"
-ssh "$VPS" "sudo systemctl enable --now fusion-ops.service fusion-broker.service fusion-artifacts-engine.service fusion-ops-retention.timer fusion-ops-cluster.timer fusion-ops-clean.timer fusion-ops-report.timer && systemctl is-active fusion-ops.service fusion-broker.service fusion-artifacts-engine.service"
+ssh "$VPS" "sudo systemctl enable --now fusion-ops.service fusion-broker.service fusion-artifacts-engine.service fusion-ops-retention.timer fusion-ops-cluster.timer fusion-ops-clean.timer fusion-ops-report.timer && sudo systemctl restart fusion-ops.service && systemctl is-active fusion-ops.service fusion-broker.service fusion-artifacts-engine.service"
 
 echo "deploy: done"

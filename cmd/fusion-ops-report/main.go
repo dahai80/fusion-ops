@@ -45,7 +45,9 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	end = end.Truncate(24 * time.Hour)
+	// Midnight in the operator timezone — time.Truncate works in UTC and
+	// would shift the whole window by the UTC offset.
+	end = time.Date(end.Year(), end.Month(), end.Day(), 0, 0, 0, 0, time.Local)
 
 	kinds, err := resolveKinds(*kind, end)
 	if err != nil {
