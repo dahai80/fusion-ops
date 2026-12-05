@@ -12,12 +12,15 @@ import (
 
 // Parsed is the ticket-shaped view of one raw RFC 822 message.
 type Parsed struct {
-	MessageID   string
-	InReplyTo   string
-	From        string
-	Subject     string
-	BodyText    string
-	Attachments []Attachment
+	MessageID     string
+	InReplyTo     string
+	From          string
+	Subject       string
+	BodyText      string
+	ListID        string // List-Id header — mailing-list / automated sender marker
+	AutoSubmitted string // Auto-Submitted header — automated submission marker
+	Precedence    string // Precedence header — bulk/list/auto_reply marker
+	Attachments   []Attachment
 }
 
 // Attachment is metadata only — bodies are not persisted (issue #23).
@@ -44,6 +47,9 @@ func ParseMessage(data []byte) (Parsed, error) {
 	if from, err := mail.ParseAddress(msg.Header.Get("From")); err == nil {
 		p.From = from.Address
 	}
+	p.ListID = msg.Header.Get("List-Id")
+	p.AutoSubmitted = msg.Header.Get("Auto-Submitted")
+	p.Precedence = msg.Header.Get("Precedence")
 	if subj := msg.Header.Get("Subject"); subj != "" {
 		dec := mime.WordDecoder{}
 		if s, err := dec.DecodeHeader(subj); err == nil {

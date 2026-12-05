@@ -11,6 +11,7 @@ import (
 
 	"github.com/dahai80/fusion-ops/internal/api"
 	"github.com/dahai80/fusion-ops/internal/cluster"
+	"github.com/dahai80/fusion-ops/internal/shellreg"
 	"github.com/dahai80/fusion-ops/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -87,7 +88,12 @@ func main() {
 
 	go clusterLoop(ctx, pool, interval, threshold)
 
-	if err := api.NewServer(pool).Run(addr); err != nil {
+	// Gateway shell keepalive (issue #26): register the fusion-ops manifest
+	// and heartbeat it so the module never greys out of the shell menu.
+	// Env-gated: FUSION_OPS_SHELL_ADMIN_KEY enables it.
+	go shellreg.Loop(ctx, shellreg.FromEnv())
+
+	if err := api.NewServer(pool).Run(ctx, addr); err != nil {
 		slog.Error("server exited", "error", err)
 		os.Exit(1)
 	}

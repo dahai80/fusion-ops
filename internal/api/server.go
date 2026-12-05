@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -42,12 +43,20 @@ func (s *Server) routes() *http.ServeMux {
 
 // Run starts the HTTP server; blocks until ctx is cancelled or ListenAndServe
 // fails.
-func (s *Server) Run(addr string) error {
+func (s *Server) Run(ctx context.Context, addr string) error {
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+	// Graceful shutdown on SIGTERM/SIGINT: without this the process hung
+	// in ListenAndServe until systemd SIGKILLed it 90s later.
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
 	slog.Info("api server listening", "addr", addr)
 	err := srv.ListenAndServe()
 	if err == http.ErrServerClosed {

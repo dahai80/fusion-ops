@@ -73,6 +73,47 @@ func TestClassifyRules(t *testing.T) {
 	}
 }
 
+func TestIsNotificationHeuristics(t *testing.T) {
+    cases := []struct {
+        name string
+        p    Parsed
+        want bool
+    }{
+        {"noreply sender", Parsed{From: "noreply@npmjs.com"}, true},
+        {"dashed localpart", Parsed{From: "do-not-reply@service.example.com"}, true},
+        {"list id header", Parsed{From: "someone@list.example.com", ListID: "Digest for list@example.com"}, true},
+        {"auto submitted", Parsed{From: "bot@example.com", AutoSubmitted: "auto-generated"}, true},
+        {"auto submitted no", Parsed{From: "human@example.com", AutoSubmitted: "no"}, false},
+        {"bulk precedence", Parsed{From: "news@example.com", Precedence: "bulk"}, true},
+        {"human sender", Parsed{From: "alice@example.com"}, false},
+        {"prefix hit only", Parsed{From: "alertmanager-prod@example.com"}, false},
+    }
+    for _, c := range cases {
+        if got := IsNotification(c.p); got != c.want {
+            t.Errorf("%s: IsNotification = %v, want %v", c.name, got, c.want)
+        }
+    }
+}
+
+func TestIngestTagsNotification(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    raw := "From: npm <noreply@npmjs.com>\r\nMessage-ID: <n1@npmjs.com>\r\n" +
+        "Subject: You've been invited\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" +
+        "Accept the invitation.\r\n"
+    if n, err := ingest(ctx, pool, "support", RawMessage{UID: 6, Internal: time.Now(), Data: []byte(raw)}); err != nil || n != 1 {
+        t.Fatalf("ingest: n=%d err=%v", n, err)
+    }
+    var tags []string
+    if err := pool.QueryRow(ctx,
+        `SELECT tags FROM support_tickets WHERE message_id = 'n1@npmjs.com'`).Scan(&tags); err != nil {
+        t.Fatalf("ticket row: %v", err)
+    }
+    if len(tags) != 1 || tags[0] != "notification" {
+        t.Errorf("tags = %v, want [notification]", tags)
+    }
+}
+
 func TestIngestDedupsByMessageID(t *testing.T) {
 	pool := testutil.Fresh(t)
 	ctx := context.Background()
