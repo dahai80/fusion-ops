@@ -95,6 +95,9 @@ func ingest(ctx context.Context, pool *pgxpool.Pool, mailbox string, m RawMessag
 		received = time.Now()
 	}
 	tags := Classify(p.Subject, p.BodyText)
+	if tags == nil { // pgx encodes a nil slice as NULL; the column is NOT NULL
+		tags = []string{}
+	}
 	att, _ := json.Marshal(p.Attachments)
 	ct, err := pool.Exec(ctx, `
         INSERT INTO support_tickets
