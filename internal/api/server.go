@@ -34,6 +34,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/jobs/retention", s.handleRetention)
 	mux.HandleFunc("GET /api/reports", s.handleReports)
 	mux.HandleFunc("GET /api/reports/{id}", s.handleReport)
+	mux.HandleFunc("GET /api/tickets", s.handleTickets)
+	mux.HandleFunc("GET /api/tickets/summary", s.handleTicketSummary)
+	mux.HandleFunc("POST /api/tickets/{id}/status", s.handleTicketStatus)
 	return mux
 }
 
@@ -218,5 +221,149 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": id, "kind": kind, "period": period, "title": title,
 		"body_md": body, "created_at": createdAt,
+	})
+}
+
+// handleTickets lists support tickets (issue #23): newest first, filtered
+// by status. Output passes desensitize v1 — bodies/subjects may carry PII.
+func (s *Server) handleTickets(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 1 || parsed > 200 {
+			writeErr(w, http.StatusBadRequest, "limit must be an integer in [1,200]")
+			return
+		}
+		limit = parsed
+	}
+	status := r.URL.Query().Get("status")
+	if status != "" && status != "new" && status != "replied" && status != "closed" {
+		writeErr(w, http.StatusBadRequest, "status must be new|replied|closed")
+		return
+	}
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, from_addr, subject, body_text, tags, status, received_at
+		FROM support_tickets
+		WHERE ($1 = '' OR status = $1)
+		ORDER BY received_at DESC LIMIT $2`, status, limit)
+	if err != nil {
+		slog.Error("tickets list failed", "error", err)
+		writeErr(w, http.StatusInternalServerError, "tickets query failed")
+		return
+	}
+	defer rows.Close()
+	type ticket struct {
+		ID         int64     `json:"id"`
+		From       string    `json:"from"`
+		Subject    string    `json:"subject"`
+		Body       string    `json:"body"`
+		Tags       []string  `json:"tags"`
+		Status     string    `json:"status"`
+		ReceivedAt time.Time `json:"received_at"`
+	}
+	tickets := []ticket{}
+	for rows.Next() {
+		var t ticket
+		var from, subject, body string
+		if err := rows.Scan(&t.ID, &from, &subject, &body, &t.Tags, &t.Status, &t.ReceivedAt); err != nil {
+			slog.Error("tickets list scan failed", "error", err)
+			writeErr(w, http.StatusInternalServerError, "tickets query failed")
+			return
+		}
+		t.From, t.Subject, t.Body = desensitize.Text(from), desensitize.Text(subject), desensitize.Text(body)
+		tickets = append(tickets, t)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tickets": tickets, "count": len(tickets)})
+}
+
+// handleTicketStatus moves one ticket along new → replied → closed and
+// stamps the transition time (replies stay human; the console records it).
+func (s *Server) handleTicketStatus(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeErr(w, http.StatusBadRequest, "id must be a positive integer")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "json body required")
+		return
+	}
+	if req.Status != "replied" && req.Status != "closed" {
+		writeErr(w, http.StatusBadRequest, "status must be replied|closed")
+		return
+	}
+	col := "replied_at"
+	if req.Status == "closed" {
+		col = "closed_at"
+	}
+	ct, err := s.pool.Exec(r.Context(),
+		`UPDATE support_tickets SET status = $2, `+col+` = now() WHERE id = $1`, id, req.Status)
+	if err != nil {
+		slog.Error("ticket status update failed", "id", id, "error", err)
+		writeErr(w, http.StatusInternalServerError, "ticket update failed")
+		return
+	}
+	if ct.RowsAffected() == 0 {
+		writeErr(w, http.StatusNotFound, "ticket not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": req.Status})
+}
+
+// handleTicketSummary serves the daily mailbox aggregate consumed by the
+// business-ops report (issue #23 req 5): received/replied per day + backlog.
+func (s *Server) handleTicketSummary(w http.ResponseWriter, r *http.Request) {
+	days := 7
+	if v := r.URL.Query().Get("days"); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 1 || parsed > 90 {
+			writeErr(w, http.StatusBadRequest, "days must be an integer in [1,90]")
+			return
+		}
+		days = parsed
+	}
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT (received_at AT TIME ZONE 'Asia/Shanghai')::date AS day,
+		       count(*) AS received,
+		       count(*) FILTER (WHERE status <> 'new') AS handled
+		FROM support_tickets
+		WHERE received_at >= now() - ($1 || ' days')::interval
+		GROUP BY 1 ORDER BY 1`, strconv.Itoa(days))
+	if err != nil {
+		slog.Error("ticket summary failed", "error", err)
+		writeErr(w, http.StatusInternalServerError, "ticket summary failed")
+		return
+	}
+	defer rows.Close()
+	type dayRow struct {
+		Day      string `json:"day"`
+		Received int64  `json:"received"`
+		Handled  int64  `json:"handled"`
+	}
+	perDay := []dayRow{}
+	var total, backlog int64
+	for rows.Next() {
+		var d dayRow
+		var day time.Time
+		if err := rows.Scan(&day, &d.Received, &d.Handled); err != nil {
+			slog.Error("ticket summary scan failed", "error", err)
+			writeErr(w, http.StatusInternalServerError, "ticket summary failed")
+			return
+		}
+		d.Day = day.Format("2006-01-02")
+		perDay = append(perDay, d)
+		total += d.Received
+	}
+	if err := s.pool.QueryRow(r.Context(),
+		`SELECT count(*) FROM support_tickets WHERE status = 'new'`).Scan(&backlog); err != nil {
+		slog.Error("ticket backlog failed", "error", err)
+		writeErr(w, http.StatusInternalServerError, "ticket summary failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"days": perDay, "total": total, "backlog": backlog,
 	})
 }

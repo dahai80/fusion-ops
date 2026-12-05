@@ -187,3 +187,28 @@ func cleanupCount(ctx context.Context, pool *pgxpool.Pool, start, end time.Time)
 		`SELECT count(*) FROM cleanup_audit WHERE ts >= $1 AND ts < $2`, start, end).Scan(&n)
 	return n, err
 }
+
+// mailboxStat is the support-mailbox aggregate for one report window
+// (issue #23 req 5 — the business-ops daily report data source).
+type mailboxStat struct {
+	Received int64
+	Handled  int64
+	Backlog  int64
+}
+
+func mailboxStats(ctx context.Context, pool *pgxpool.Pool, start, end time.Time) (mailboxStat, error) {
+	var m mailboxStat
+	err := pool.QueryRow(ctx, `
+        SELECT count(*),
+               count(*) FILTER (WHERE status <> 'new')
+        FROM support_tickets WHERE received_at >= $1 AND received_at < $2`,
+		start, end).Scan(&m.Received, &m.Handled)
+	if err != nil {
+		return m, fmt.Errorf("mailbox stats query: %w", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM support_tickets WHERE status = 'new'`).Scan(&m.Backlog); err != nil {
+		return m, fmt.Errorf("mailbox backlog query: %w", err)
+	}
+	return m, nil
+}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Fusion Ops support mailbox ingest (IMAP poll, issue #23)
+
+[Service]
+Type=oneshot
+User=ops
+EnvironmentFile=/opt/fusion-ops/env/fusion-ops.env
+ExecStart=/opt/fusion-ops/bin/fusion-ops-mailbox -once
