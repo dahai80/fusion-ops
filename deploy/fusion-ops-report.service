@@ -6,4 +6,4 @@ Type=oneshot
 User=ops
 EnvironmentFile=/opt/fusion-ops/env/fusion-ops.env
 WorkingDirectory=/opt/fusion-ops
-ExecStart=/opt/fusion-ops/bin/fusion-ops-report -kind=auto -dir /opt/fusion-ops/migrations
+ExecStart=/opt/fusion-ops/bin/fusion-ops-report -kind=auto

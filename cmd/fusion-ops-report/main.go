@@ -22,7 +22,6 @@ func main() {
 		dsn = "postgres://127.0.0.1:5432/fusion_ops?sslmode=disable"
 	}
 	kind := flag.String("kind", "auto", "report kind: auto|daily|weekly|monthly")
-	dir := flag.String("dir", "migrations", "migrations directory")
 	endFlag := flag.String("end", "", "window end date 2006-01-02 (exclusive); default = today local midnight")
 	flag.Parse()
 
@@ -35,10 +34,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer pool.Close()
-	if err := store.Migrate(ctx, pool, *dir); err != nil {
-		slog.Error("report: migrate failed", "error", err)
-		os.Exit(1)
-	}
+	// No Migrate here: the app role is DML-only — deploy-vps.sh applies
+	// migrations once as the postgres admin before this binary ever runs.
 
 	end := time.Now()
 	if *endFlag != "" {
