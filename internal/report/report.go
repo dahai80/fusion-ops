@@ -42,6 +42,13 @@ type issueRow struct {
 	State string
 }
 
+// feedbackStat is one day x class feedback count (fusion-site#215).
+type feedbackStat struct {
+	Day   string
+	Class string
+	N     int64
+}
+
 // deviceRow is one registered device.
 type deviceRow struct {
 	ID       string
@@ -97,9 +104,13 @@ func Generate(ctx context.Context, pool *pgxpool.Pool, kind Kind, end time.Time)
 	if err != nil {
 		return Report{}, err
 	}
+	feedback, err := feedbackDaily(ctx, pool, start, end)
+	if err != nil {
+		return Report{}, err
+	}
 	r := Report{Kind: kind, Period: periodLabel(kind, start, end)}
 	r.Title = fmt.Sprintf("运营%s — %s", kindLabel(kind), humanPeriod(r.Period))
-	r.Body = render(kind, r.Period, start, end, trendDiv, probes, trends, events, issues, devices, tasks, cleanup)
+	r.Body = render(kind, r.Period, start, end, trendDiv, probes, trends, events, issues, devices, tasks, cleanup, feedback)
 	return r, nil
 }
 

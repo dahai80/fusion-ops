@@ -154,6 +154,33 @@ func taskStates(ctx context.Context, pool *pgxpool.Pool) (map[string]int64, erro
 	return out, nil
 }
 
+// feedbackDaily counts in-site feedback rows per day and class over the
+// window (fusion-site#215): source of the daily report's feedback section.
+// created_at is written by the gateway ingest (migration 0008).
+func feedbackDaily(ctx context.Context, pool *pgxpool.Pool, start, end time.Time) ([]feedbackStat, error) {
+	rows, err := pool.Query(ctx, `
+        SELECT (date_trunc('day', created_at AT TIME ZONE $3))::date AS day,
+               class, count(*)
+        FROM feedback
+        WHERE created_at >= $1 AND created_at < $2
+        GROUP BY 1, 2 ORDER BY 1, 2`, start, end, tzName)
+	if err != nil {
+		return nil, fmt.Errorf("feedback daily query: %w", err)
+	}
+	defer rows.Close()
+	var out []feedbackStat
+	for rows.Next() {
+		var day time.Time
+		var class string
+		var n int64
+		if err := rows.Scan(&day, &class, &n); err != nil {
+			return nil, err
+		}
+		out = append(out, feedbackStat{Day: day.Format("01-02"), Class: class, N: n})
+	}
+	return out, nil
+}
+
 func cleanupCount(ctx context.Context, pool *pgxpool.Pool, start, end time.Time) (int64, error) {
 	var n int64
 	err := pool.QueryRow(ctx,

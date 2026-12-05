@@ -69,6 +69,24 @@ func TestStoreUpsertIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestDailyReportIncludesFeedback(t *testing.T) {
+	pool := testutil.Fresh(t)
+	ctx := context.Background()
+	end := time.Date(2026, 12, 5, 0, 0, 0, 0, time.Local)
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO feedback (message_id, class, payload, created_at) VALUES ('fb-test-1', 'bug', '{"description":"seed"}'::jsonb, $1)`,
+		end.Add(-time.Hour)); err != nil {
+		t.Fatalf("seed feedback: %v", err)
+	}
+	r, err := Generate(ctx, pool, Daily, end)
+	if err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	if !strings.Contains(r.Body, "| bug | 1 |") {
+		t.Errorf("body missing feedback row:\n%s", r.Body)
+	}
+}
+
 func TestWeeklyReportHasDailyTrendRows(t *testing.T) {
 	pool := testutil.Fresh(t)
 	ctx := context.Background()

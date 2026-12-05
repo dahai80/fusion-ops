@@ -11,7 +11,7 @@ import (
 // auto action items, business placeholder.
 func render(kind Kind, period string, start, end time.Time, trendDiv time.Duration,
 	probes []probeStat, trends []probeStat, events int64, issues []issueRow,
-	devices []deviceRow, tasks map[string]int64, cleanup int64) string {
+	devices []deviceRow, tasks map[string]int64, cleanup int64, feedback []feedbackStat) string {
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# 运营%s — %s\n\n", kindLabel(kind), humanPeriod(period)))
@@ -94,8 +94,30 @@ func render(kind Kind, period string, start, end time.Time, trendDiv time.Durati
 	}
 	b.WriteString("\n- retention / clustering 定时任务按 systemd timer 正常调度。\n\n")
 
-	// 6. Business placeholder
-	b.WriteString("## 6. 业务面（占位）\n\n")
+	// 6. In-site feedback (fusion-site#215)
+	b.WriteString("## 6. 用户反馈（fusion-site）\n\n")
+	if len(feedback) == 0 {
+		b.WriteString("窗口内无用户反馈。\n\n")
+	} else {
+		b.WriteString("| 日期 | 类型 | 数量 |\n|---|---|---|\n")
+		byClass := map[string]int64{}
+		var total int64
+		for _, f := range feedback {
+			b.WriteString(fmt.Sprintf("| %s | %s | %d |\n", f.Day, f.Class, f.N))
+			byClass[f.Class] += f.N
+			total += f.N
+		}
+		b.WriteString(fmt.Sprintf("\n窗口合计 **%d 条**", total))
+		for _, class := range []string{"bug", "feature", "experience"} {
+			if n := byClass[class]; n > 0 {
+				b.WriteString(fmt.Sprintf("，%s %d", class, n))
+			}
+		}
+		b.WriteString("。\n\n")
+	}
+
+	// 7. Business placeholder
+	b.WriteString("## 7. 业务面（占位）\n\n")
 	b.WriteString("工厂运营数据（demand lead / 双草稿 / 订单 / 收入）待 web-shell 运营台数据接通后并入本节。\n")
 	return b.String()
 }
