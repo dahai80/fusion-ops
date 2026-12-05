@@ -110,6 +110,10 @@ go run ./cmd/fusion-broker
 | `FUSION_BROKER_PROVISION_TAGS` | _（空）_ | 开通时的逗号分隔设备 tags（issue #11） |
 | `FUSION_BROKER_PROVISION_HOSTNAME` | _（空）_ | 开通时预置 `device_registry.hostname`（issue #12） |
 | `FUSION_BROKER_PROVISION_PLATFORM` | _（空）_ | 开通时预置 `device_registry.platform`（issue #12） |
+| `FUSION_OPS_SHELL_GATEWAY_URL` | `http://127.0.0.1:11432` | shell 保活用的网关基址（issue #26） |
+| `FUSION_OPS_SHELL_ADMIN_KEY` | _（空）_ | 网关 `web_shell.admin_key` —— 未设置则禁用 shell 注册/心跳 |
+| `FUSION_OPS_SHELL_UPSTREAM` | `http://127.0.0.1:11400` | fusion-ops shell 清单里声明的 upstream |
+| `FUSION_OPS_SHELL_KEY_FILE` | `~/.fusion-ops/web_module_key` | 网关签发的 fm- 模块密钥存储（0600，来自注册响应） |
 
 ## 开发
 

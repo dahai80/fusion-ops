@@ -142,6 +142,10 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 | `FUSION_BROKER_PROVISION_TAGS` | _(empty)_ | Comma-separated device tags at provisioning (issue #11) |
 | `FUSION_BROKER_PROVISION_HOSTNAME` | _(empty)_ | Seed `device_registry.hostname` at provisioning (issue #12) |
 | `FUSION_BROKER_PROVISION_PLATFORM` | _(empty)_ | Seed `device_registry.platform` at provisioning (issue #12) |
+| `FUSION_OPS_SHELL_GATEWAY_URL` | `http://127.0.0.1:11432` | Gateway base for the shell keepalive (issue #26) |
+| `FUSION_OPS_SHELL_ADMIN_KEY` | _(empty)_ | Gateway `web_shell.admin_key` — unset disables shell registration/heartbeat |
+| `FUSION_OPS_SHELL_UPSTREAM` | `http://127.0.0.1:11400` | Upstream advertised in the fusion-ops shell manifest |
+| `FUSION_OPS_SHELL_KEY_FILE` | `~/.fusion-ops/web_module_key` | Gateway-issued fm- module key store (0600, persisted from the registration response) |
 
 ## Development
 

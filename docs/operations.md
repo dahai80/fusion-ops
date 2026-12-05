@@ -236,6 +236,23 @@ as text (charset map: UTF-8/GBK/GB18030/Big5/UTF-16).
 - Aggregates: `GET /api/tickets/summary?days=7` (received/handled per day
   + backlog) — also rendered into the daily report §7.
 
+### Shell keepalive (issue #26)
+
+`fusion-ops` (API server) registers the `fusion-ops` shell manifest with
+fusion-gateway and heartbeats it every 15s (`POST /api/v1/shell/manifests/
+fusion-ops/heartbeat`), so the gateway staleness sweep never greys the
+ops-reports viewer out of the shell menu (the manifest used to expire
+within minutes). Key flow mirrors fusion-agent-studio shell_registry.py
+(#436 K4): first registration authenticates with `FUSION_OPS_SHELL_ADMIN_KEY`
+(= gateway `web_shell.admin_key`, in `/opt/fusion-ops/env/fusion-ops.env`,
+never committed); the gateway-issued fm- key from the response (`raw_key`)
+is persisted 0600 to `~/.fusion-ops/web_module_key` and used for later
+heartbeats. A 403/403+ heartbeat falls back to re-registration (gateway
+#369 self-heal). Env-gated — unset admin key disables the loop entirely
+(log only). Registration payload matches the live manifest
+(id `fusion-ops`, entry `/shell/fusion-ops/`, upstream `:11400`,
+category `governance`).
+
 ### Ops reports (issue #24)
 
 `cmd/fusion-ops-report` publishes daily / weekly / monthly operational
