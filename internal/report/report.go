@@ -108,9 +108,13 @@ func Generate(ctx context.Context, pool *pgxpool.Pool, kind Kind, end time.Time)
 	if err != nil {
 		return Report{}, err
 	}
+	mail, err := mailboxStats(ctx, pool, start, end)
+	if err != nil {
+		return Report{}, err
+	}
 	r := Report{Kind: kind, Period: periodLabel(kind, start, end)}
 	r.Title = fmt.Sprintf("运营%s — %s", kindLabel(kind), humanPeriod(r.Period))
-	r.Body = render(kind, r.Period, start, end, trendDiv, probes, trends, events, issues, devices, tasks, cleanup, feedback)
+	r.Body = render(kind, r.Period, start, end, trendDiv, probes, trends, events, issues, devices, tasks, cleanup, feedback, mail)
 	return r, nil
 }
 

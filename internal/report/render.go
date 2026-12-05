@@ -11,7 +11,7 @@ import (
 // auto action items, business placeholder.
 func render(kind Kind, period string, start, end time.Time, trendDiv time.Duration,
 	probes []probeStat, trends []probeStat, events int64, issues []issueRow,
-	devices []deviceRow, tasks map[string]int64, cleanup int64, feedback []feedbackStat) string {
+	devices []deviceRow, tasks map[string]int64, cleanup int64, feedback []feedbackStat, mail mailboxStat) string {
 
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("# 运营%s — %s\n\n", kindLabel(kind), humanPeriod(period)))
@@ -116,8 +116,17 @@ func render(kind Kind, period string, start, end time.Time, trendDiv time.Durati
 		b.WriteString("。\n\n")
 	}
 
-	// 7. Business placeholder
-	b.WriteString("## 7. 业务面（占位）\n\n")
+	// 7. Support mailbox (issue #23)
+	b.WriteString("## 7. 支持邮箱（support@fusion-mlx.cn）\n\n")
+	if mail.Received == 0 && mail.Backlog == 0 {
+		b.WriteString("窗口内无新邮件工单。\n\n")
+	} else {
+		b.WriteString(fmt.Sprintf("- 窗口新工单 **%d** 条，已处置（replied/closed）**%d** 条\n", mail.Received, mail.Handled))
+		b.WriteString(fmt.Sprintf("- 当前 backlog（status=new）：**%d** 条\n\n", mail.Backlog))
+	}
+
+	// 8. Business placeholder
+	b.WriteString("## 8. 业务面（占位）\n\n")
 	b.WriteString("工厂运营数据（demand lead / 双草稿 / 订单 / 收入）待 web-shell 运营台数据接通后并入本节。\n")
 	return b.String()
 }

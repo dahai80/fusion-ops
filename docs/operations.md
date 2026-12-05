@@ -209,6 +209,30 @@ root:ops 640) holds the app-role DSN; the Mac-side copy is `~/.fusion-ops/env`
 never committed. Re-running the script upgrades in place and never overwrites
 the env file.
 
+### Support mailbox (issue #23)
+
+`cmd/fusion-ops-mailbox` polls `support@fusion-mlx.cn` over IMAP every 15
+minutes (VPS systemd timer `fusion-ops-mailbox.timer`) and ingests new
+messages into `support_tickets` (migration 0009). Dedup = Message-ID
+UNIQUE (no Message-ID → synthesized `<mailbox>-uid-N` key); threading via
+In-Reply-To; attachments noted as filename+size metadata only; body stored
+as text (charset map: UTF-8/GBK/GB18030/Big5/UTF-16).
+
+- Credentials live in `/opt/fusion-ops/env/fusion-ops.env`:
+  `FUSION_MAIL_IMAP_HOST` / `_PORT` (default 993) / `_USER` /
+  `_PASSWORD` — never committed. The poller exits with an error when they
+  are missing, so the timer stays disabled until they exist.
+- Cursor: `mailbox_state(mailbox, uidvalidity, last_uid)`; a UIDVALIDITY
+  change resets the cursor and re-ingests from scratch (dedup guards).
+- Classification is rule-only for now (issue #23 req 3): spam / abuse /
+  sales / bug tags on the ticket row; plain inquiries get no tag.
+- Status machine `new → replied → closed` is console-driven:
+  `GET /api/tickets?status=&limit=`, `POST /api/tickets/{id}/status` —
+  replies stay human (sent from the same address in the operator's mail
+  client); the console records the transition time.
+- Aggregates: `GET /api/tickets/summary?days=7` (received/handled per day
+  + backlog) — also rendered into the daily report §7.
+
 ### Ops reports (issue #24)
 
 `cmd/fusion-ops-report` publishes daily / weekly / monthly operational

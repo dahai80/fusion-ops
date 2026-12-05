@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/dahai80/fusion-ops/internal/testutil"
@@ -99,4 +100,58 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+func TestTicketsListStatusAndSummary(t *testing.T) {
+	pool := testutil.Fresh(t)
+	s := NewServer(pool)
+	h := s.Handler()
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO support_tickets (message_id, from_addr, subject, body_text, tags, status, received_at)
+		 VALUES ('m1', 'a@x.com', 'subject', 'body', '{bug}', 'new', now() - interval '1 hour'),
+		        ('m2', 'b@x.com', 'subject2', 'body2', '{sales}', 'replied', now() - interval '25 hours')`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tickets?status=new", nil))
+	var list struct {
+		Tickets []map[string]any `json:"tickets"`
+		Count   int              `json:"count"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if list.Count != 1 || list.Tickets[0]["status"] != "new" {
+		t.Fatalf("status filter = %d rows, want 1 new", list.Count)
+	}
+
+	// Transition new → replied stamps replied_at.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/tickets/1/status",
+		strings.NewReader(`{"status":"replied"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status update = %d", rec.Code)
+	}
+	var repliedAt any
+	if err := pool.QueryRow(context.Background(),
+		`SELECT replied_at FROM support_tickets WHERE id = 1`).Scan(&repliedAt); err != nil || repliedAt == nil {
+		t.Fatalf("replied_at not stamped (err=%v)", err)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tickets/summary?days=7", nil))
+	var sum struct {
+		Total   int `json:"total"`
+		Backlog int `json:"backlog"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &sum)
+	if sum.Total != 2 || sum.Backlog != 0 {
+		t.Fatalf("summary = %+v, want total 2 backlog 0", sum)
+	}
+
+	// Desensitize: body must not leak the raw address.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tickets", nil))
+	if strings.Contains(rec.Body.String(), "a@x.com") {
+		t.Errorf("raw address leaked through the API")
+	}
 }

@@ -26,7 +26,7 @@ fi
 pw=$(sed -n 's/^FUSION_OPS_DATABASE_URL=postgres:\/\/fusion_ops_app:\([^@]*\)@.*/\1/p' "$ENV_LOCAL")
 
 echo "deploy: building linux/amd64 binaries"
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin-linux/ ./cmd/fusion-ops ./cmd/fusion-ops-job ./cmd/fusion-ops-probe ./cmd/fusion-broker ./cmd/fusion-ops-clean ./cmd/fusion-ops-report ./cmd/migrate
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o bin-linux/ ./cmd/fusion-ops ./cmd/fusion-ops-job ./cmd/fusion-ops-probe ./cmd/fusion-broker ./cmd/fusion-ops-clean ./cmd/fusion-ops-report ./cmd/fusion-ops-mailbox ./cmd/migrate
 
 echo "deploy: staging to $VPS:$STAGE"
 ssh "$VPS" "rm -rf $STAGE && mkdir -p $STAGE/bin $STAGE/migrations $STAGE/deploy $STAGE/env"
