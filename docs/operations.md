@@ -262,7 +262,12 @@ reports (approved template in `reports/samples/`) from live
 UNIQUE(kind, period) — regeneration is an idempotent upsert). The
 web-shell report viewer reads them through the :11400 API
 (`GET /api/reports?kind=&limit=` + `GET /api/reports/{id}`,
-web-shell#206) — no new credentials.
+web-shell#206) — no new credentials. The workspace business-ops
+generator (reports/business-ops/generate.py, web-shell#208) inserts
+`business-daily` / `business-weekly` / `business-monthly` rows
+directly via psql (issue #29): the kind CHECK was widened in
+migration 0010 and the API `kind` filter accepts the three kinds;
+there is no write API by design.
 
 Cadence: VPS systemd timer `fusion-ops-report.timer` runs daily 07:30 with
 `-kind=auto` — daily always (previous day), weekly when the run lands on a
