@@ -56,20 +56,30 @@ func RunOnce(ctx context.Context, pool *pgxpool.Pool, cfg Config) (int, error) {
 		return 0, err
 	}
 	created := 0
-	maxUID := lastUID
+	newCursor := lastUID
+	failed := false
 	for _, m := range msgs {
-		if m.UID > maxUID {
-			maxUID = m.UID
+		if failed {
+			// Past the first failure the cursor can no longer advance
+			// (a failed mail must not be skipped), so later messages are
+			// ingested best-effort only; the next poll re-fetches them
+			// and Message-ID dedup makes the replay a no-op.
+			if _, err := ingest(ctx, pool, cfg.Mailbox, m); err != nil {
+				slog.Error("mailbox: ingest failed", "uid", m.UID, "error", err)
+			}
+			continue
 		}
 		n, err := ingest(ctx, pool, cfg.Mailbox, m)
 		if err != nil {
+			failed = true
 			slog.Error("mailbox: ingest failed", "uid", m.UID, "error", err)
 			continue
 		}
 		created += n
+		newCursor = m.UID
 	}
-	if maxUID != lastUID {
-		if err := saveCursor(ctx, pool, cfg.Mailbox, validityNow, maxUID); err != nil {
+	if newCursor != lastUID {
+		if err := saveCursor(ctx, pool, cfg.Mailbox, validityNow, newCursor); err != nil {
 			return created, err
 		}
 	}
