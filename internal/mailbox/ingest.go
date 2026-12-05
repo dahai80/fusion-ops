@@ -105,6 +105,9 @@ func ingest(ctx context.Context, pool *pgxpool.Pool, mailbox string, m RawMessag
 		received = time.Now()
 	}
 	tags := Classify(p.Subject, p.BodyText)
+	if len(tags) == 0 && IsNotification(p) {
+		tags = []string{"notification"}
+	}
 	if tags == nil { // pgx encodes a nil slice as NULL; the column is NOT NULL
 		tags = []string{}
 	}

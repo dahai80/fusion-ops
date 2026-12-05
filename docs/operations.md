@@ -225,7 +225,10 @@ as text (charset map: UTF-8/GBK/GB18030/Big5/UTF-16).
 - Cursor: `mailbox_state(mailbox, uidvalidity, last_uid)`; a UIDVALIDITY
   change resets the cursor and re-ingests from scratch (dedup guards).
 - Classification is rule-only for now (issue #23 req 3): spam / abuse /
-  sales / bug tags on the ticket row; plain inquiries get no tag.
+  sales / bug tags on the ticket row; automated notifications (List-Id,
+  Auto-Submitted, Precedence bulk/list, noreply-style senders) get a
+  `notification` tag so the human queue stays clean (issue #28); plain
+  inquiries get no tag.
 - Status machine `new → replied → closed` is console-driven:
   `GET /api/tickets?status=&limit=`, `POST /api/tickets/{id}/status` —
   replies stay human (sent from the same address in the operator's mail

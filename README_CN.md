@@ -13,7 +13,7 @@ Fusion 飞轮的运营数据仓库（architecture/fusion-flywheel-1119.md）：�
 | `cmd/fusion-broker` | fusion-link 设备 broker（issue #10）：nginx `/link/` 后的 WSS 端点，`fusion_ops` 中的设备注册表 + 24h 任务邮箱，Prometheus 指标在 `:11401` |
 | `cmd/fusion-ops-clean` | 计划垃圾/日志清扫（issue #15）：glob 策略 + 年龄下限 + 单次运行大小预算，默认 dry-run，每个决定都审计进 `cleanup_audit`；绝不触碰 git 跟踪文件。两阶段确认（issue #17）：实删必须先审 plan 清单（`-confirm` 且候选集指纹一致），确认后的文件先进 7 天隔离区、到期才真删；模型权重（`checkpoints/`、`*.safetensors`、`*.gguf`、`*.ckpt`、`*.pt`、`*.pth`）永不进候选。VPS timer 04:10（`/opt/fusion-ops`）；Mac launchd 10:00（`~/fusion`，见 docs/operations.md） |
 | `cmd/fusion-ops-report` | 运营报告生成器（issue #24）：按已认可模板从真实运营数据生成日报/周报/月报，写入 `ops_reports`（按 kind+period 幂等 upsert）；VPS timer 07:30 跑 `-kind=auto`（每天日报、周一出周报、每月 1 号出月报）。读取走 `GET /api/reports` / `GET /api/reports/{id}`——web-shell 报告页面消费（web-shell#206） |
-| `cmd/fusion-ops-mailbox` | 支持邮箱采集（issue #23）：IMAP 轮询 `support@fusion-mlx.cn`（15 分钟一次，VPS timer）写入 `support_tickets`——Message-ID 去重、In-Reply-To 串线程、规则打标（spam/abuse/sales/bug）、附件只记元数据。控制台 API：`GET /api/tickets`、`POST /api/tickets/{id}/status`（new→replied→closed，回复仍由人工发出）、`GET /api/tickets/summary` 汇入日报 |
+| `cmd/fusion-ops-mailbox` | 支持邮箱采集（issue #23）：IMAP 轮询 `support@fusion-mlx.cn`（15 分钟一次，VPS timer）写入 `support_tickets`——Message-ID 去重、In-Reply-To 串线程、规则打标（spam/abuse/sales/bug；自动化通知邮件按 List-Id/Auto-Submitted/Precedence + noreply 发件人启发式打 `notification` 标，issue #28）、附件只记元数据。控制台 API：`GET /api/tickets`、`POST /api/tickets/{id}/status`（new→replied→closed，回复仍由人工发出）、`GET /api/tickets/summary` 汇入日报 |
 
 ## 黑盒站点健康探测（issue #4）
 
