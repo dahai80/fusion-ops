@@ -90,6 +90,45 @@ func TestReportsListAndDetail(t *testing.T) {
 	}
 }
 
+// Business ops kinds (issue #29, web-shell#208): accepted by the API and
+// storable under the widened CHECK (migration 0010).
+func TestReportsBusinessKinds(t *testing.T) {
+	pool := testutil.Fresh(t)
+	s := NewServer(pool)
+	h := s.Handler()
+
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO ops_reports (kind, period, title, body_md) VALUES ('business-daily', '2026-12-05', '经营日报 12-05', 'body')`); err != nil {
+		t.Fatalf("business-daily insert: %v", err)
+	}
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO ops_reports (kind, period, title, body_md) VALUES ('business-weekly', '2026-11-30..2026-12-06', '经营周报 W48', 'body')`); err != nil {
+		t.Fatalf("business-weekly insert: %v", err)
+	}
+	// Regeneration stays idempotent per (kind, period).
+	if _, err := pool.Exec(context.Background(),
+		`INSERT INTO ops_reports (kind, period, title, body_md) VALUES ('business-daily', '2026-12-05', '经营日报 12-05 v2', 'body2')
+		 ON CONFLICT (kind, period) DO UPDATE SET title = EXCLUDED.title`); err != nil {
+		t.Fatalf("business-daily upsert: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/reports?kind=business-daily", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("business-daily list status = %d", rec.Code)
+	}
+	var list struct {
+		Reports []map[string]any `json:"reports"`
+		Count   int              `json:"count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if list.Count != 1 || list.Reports[0]["title"] != "经营日报 12-05 v2" {
+		t.Errorf("business-daily list = %+v", list)
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

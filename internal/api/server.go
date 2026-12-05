@@ -163,6 +163,14 @@ func (s *Server) handleRetention(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+// validReportKinds mirrors the ops_reports.kind CHECK (migrations 0007 +
+// 0010): cluster-ops cadence plus the business-ops kinds (issue #29,
+// consumed by the web-shell#208 panel).
+var validReportKinds = map[string]bool{
+	"daily": true, "weekly": true, "monthly": true,
+	"business-daily": true, "business-weekly": true, "business-monthly": true,
+}
+
 // handleReports lists published reports (web-shell#206): newest first,
 // optionally filtered by kind. Metadata only — the body rides the detail
 // endpoint so list views stay light.
@@ -177,8 +185,9 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 		limit = parsed
 	}
 	kind := r.URL.Query().Get("kind")
-	if kind != "" && kind != "daily" && kind != "weekly" && kind != "monthly" {
-		writeErr(w, http.StatusBadRequest, "kind must be daily|weekly|monthly")
+	if kind != "" && !validReportKinds[kind] {
+		writeErr(w, http.StatusBadRequest,
+			"kind must be daily|weekly|monthly|business-daily|business-weekly|business-monthly")
 		return
 	}
 	rows, err := s.pool.Query(r.Context(), `
