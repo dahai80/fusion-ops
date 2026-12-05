@@ -32,6 +32,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/clusters/backfill", s.handleBackfill)
 	mux.HandleFunc("POST /api/clusters/close", s.handleClose)
 	mux.HandleFunc("POST /api/jobs/retention", s.handleRetention)
+	mux.HandleFunc("GET /api/reports", s.handleReports)
+	mux.HandleFunc("GET /api/reports/{id}", s.handleReport)
 	return mux
 }
 
@@ -147,4 +149,74 @@ func (s *Server) handleRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleReports lists published reports (web-shell#206): newest first,
+// optionally filtered by kind. Metadata only — the body rides the detail
+// endpoint so list views stay light.
+func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 1 || parsed > 200 {
+			writeErr(w, http.StatusBadRequest, "limit must be an integer in [1,200]")
+			return
+		}
+		limit = parsed
+	}
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && kind != "daily" && kind != "weekly" && kind != "monthly" {
+		writeErr(w, http.StatusBadRequest, "kind must be daily|weekly|monthly")
+		return
+	}
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, kind, period, title, created_at FROM ops_reports
+		WHERE ($1 = '' OR kind = $1)
+		ORDER BY created_at DESC LIMIT $2`, kind, limit)
+	if err != nil {
+		slog.Error("reports list failed", "error", err)
+		writeErr(w, http.StatusInternalServerError, "reports query failed")
+		return
+	}
+	defer rows.Close()
+	type reportMeta struct {
+		ID        int64     `json:"id"`
+		Kind      string    `json:"kind"`
+		Period    string    `json:"period"`
+		Title     string    `json:"title"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	reports := []reportMeta{}
+	for rows.Next() {
+		var m reportMeta
+		if err := rows.Scan(&m.ID, &m.Kind, &m.Period, &m.Title, &m.CreatedAt); err != nil {
+			slog.Error("reports list scan failed", "error", err)
+			writeErr(w, http.StatusInternalServerError, "reports query failed")
+			return
+		}
+		reports = append(reports, m)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": reports, "count": len(reports)})
+}
+
+// handleReport serves one full report body (web-shell#206 detail view).
+func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeErr(w, http.StatusBadRequest, "id must be a positive integer")
+		return
+	}
+	var kind, period, title, body string
+	var createdAt time.Time
+	err = s.pool.QueryRow(r.Context(), `
+		SELECT kind, period, title, body_md, created_at FROM ops_reports WHERE id = $1`, id).
+		Scan(&kind, &period, &title, &body, &createdAt)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "report not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": id, "kind": kind, "period": period, "title": title,
+		"body_md": body, "created_at": createdAt,
+	})
 }

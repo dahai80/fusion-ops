@@ -209,6 +209,24 @@ root:ops 640) holds the app-role DSN; the Mac-side copy is `~/.fusion-ops/env`
 never committed. Re-running the script upgrades in place and never overwrites
 the env file.
 
+### Ops reports (issue #24)
+
+`cmd/fusion-ops-report` publishes daily / weekly / monthly operational
+reports (approved template in `reports/samples/`) from live
+`ops_events` / `mined_issues` / `device_registry` / `task_mailbox` /
+`cleanup_audit` data into the `ops_reports` table (migration 0007,
+UNIQUE(kind, period) — regeneration is an idempotent upsert). The
+web-shell report viewer reads them through the :11400 API
+(`GET /api/reports?kind=&limit=` + `GET /api/reports/{id}`,
+web-shell#206) — no new credentials.
+
+Cadence: VPS systemd timer `fusion-ops-report.timer` runs daily 07:30 with
+`-kind=auto` — daily always (previous day), weekly when the run lands on a
+Monday (Mon..Sun window), monthly when it lands on the 1st (previous
+calendar month). Windows are [start, end), trend buckets use
+`date_trunc` in Asia/Shanghai. Manual backfill:
+`fusion-ops-report -kind=weekly -end=2026-12-07`.
+
 ### fusion-artifacts-engine (issue #22)
 
 Runs on the VPS as `fusion-artifacts-engine.service` (systemd, port 11451,

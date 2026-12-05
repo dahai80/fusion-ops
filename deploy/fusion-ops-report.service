@@ -1,0 +1,9 @@
+[Unit]
+Description=Fusion Ops report publisher (daily, + weekly Monday + monthly 1st)
+
+[Service]
+Type=oneshot
+User=ops
+EnvironmentFile=/opt/fusion-ops/env/fusion-ops.env
+WorkingDirectory=/opt/fusion-ops
+ExecStart=/opt/fusion-ops/bin/fusion-ops-report -kind=auto
