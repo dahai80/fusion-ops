@@ -72,6 +72,39 @@ Nightly, off-peak (supervisor T2 schedules `fusion-ops-job -job=retention`):
 
 Failures exit non-zero and surface in supervisor health history.
 
+## Task-efficiency projection (issue #30)
+
+Storage + read side of the task-efficiency plan
+(architecture/task-efficiency-1207.md §3.6/§4). Exporters (fusion-bench#142,
+fusion-gateway#790) wire in later; fusion-ops owns the facts tables
+(`task_items`, `task_call_events`, `task_export_watermarks`, migration 0011),
+the watermarked JSONL import and the tenant-pinned read contracts.
+
+Import (incremental, replay-safe):
+
+```bash
+fusion-ops-job -job=taskproj -taskproj-file=/path/to/export.jsonl
+```
+
+The JSONL record is `{"tenant","source","items":[…],"events":[…],"watermark":{"last_event_id","last_event_time"}}`.
+Events upsert idempotently per `(tenant, source, event_id)`; a `logical_call_id`
+already projected from any source is skipped (same call reported by two planes
+lands exactly once). The watermark is saved only after the record succeeds, so
+a crashed run replays safely. Unknown usage stays NULL (never coerced to 0);
+aborted/missing usage renders as a lower bound.
+
+Reads (all on :11400, tenant-pinned — empty or `*` tenant rejected):
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/task-usage?tenant=&item=[&product=]` | Single-item bill: attempts, model calls, known/estimated tokens, unknown calls, per-attempt stages, completeness (`complete`/`partial`), `known_lower_bound` flag |
+| `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | Arm comparison; verdict suppressed (`insufficient_evidence`) unless both cohorts complete with accepted items; `delta_pct` only when comparable |
+| `GET /api/task-weekly?tenant=&start=&end=` | ISO-week aggregate (`2026-W49` style): samples, accepted, known tokens, coverage % (disclosed only when the denominator is non-zero), top rework items |
+
+Every output carries `schema_version` / `accounting_version` / `as_of` /
+`sample_count` — snapshots are recomputable and versions are not silently
+mixed.
+
 ## Cleanup pass (issue #15)
 
 `fusion-ops-clean` (systemd timer `fusion-ops-clean.timer`, daily 04:10) sweeps

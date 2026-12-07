@@ -11,7 +11,7 @@ privacy-compliant.
 |---|---|
 | `cmd/migrate` | Standalone deploy-time migration runner (idempotent, advisory-locked) |
 | `cmd/fusion-ops` | API server: threshold query + issue backfill + periodic clustering; fails closed on missing DB privileges |
-| `cmd/fusion-ops-job` | One-shot maintenance jobs (`-job=retention\|cluster\|migrate`) for supervisor T2 scheduling |
+| `cmd/fusion-ops-job` | One-shot maintenance jobs (`-job=retention\|cluster\|migrate\|taskproj`) for supervisor T2 scheduling; `-job=taskproj -taskproj-file=<jsonl>` imports a metadata-only task-efficiency export (issue #30) |
 | `cmd/fusion-ops-probe` | Blackbox site-health probe (issue #4): HTTP paths + TLS expiry + DNS vs expected IP; 2-round debounce; alerts via supervisor channel webhook |
 | `cmd/fusion-broker` | fusion-link device broker (issue #10): WSS endpoint behind nginx `/link/`, device registry + 24h task mailbox in `fusion_ops`, Prometheus metrics on `:11401` |
 | `cmd/fusion-ops-clean` | scheduled junk/log sweep (issue #15): glob policy + age floor + per-run size budget, dry-run by default, every decision audited into `cleanup_audit`; never touches git-tracked files. Two-stage confirmation (issue #17): real deletion needs a reviewed plan manifest (`-confirm` with a matching candidate-set hash) and confirmed files sit in a 7-day quarantine before expiry purge; model weights (`checkpoints/`, `*.safetensors`, `*.gguf`, `*.ckpt`, `*.pt`, `*.pth`) are never candidates. VPS timer 04:10 (`/opt/fusion-ops`); Mac launchd 10:00 (`~/fusion`, see docs/operations.md) |
@@ -80,6 +80,23 @@ shared API key — see `docs/operations.md` § fusion-artifacts-engine.
 - `device_registry` — fusion-link bound devices (issue #10); tokens stored sha256-hashed, state mirrors live connections; hello-reported hostname/platform, heartbeat health snapshot and console `tags` (issue #11)
 - `task_mailbox` — tasks parked for offline devices; 24h TTL enforced by the retention job, idempotent per (device, task); wide state machine + steps/error read model (issue #11)
 - `task_events` — best-effort task progress history (device `task.event` uplinks, issue #11)
+- `task_items` / `task_call_events` / `task_export_watermarks` — task-efficiency projection (issue #30, migration 0011): metadata-only work-item outcomes + model-call token facts, idempotent per `(tenant, source, event_id)` with `logical_call_id` cross-source dedupe; unknown usage persists as NULL (never coerced to 0); per-(tenant, source) export watermark backs incremental replay
+
+## Task-efficiency projection (issue #30)
+
+Storage + read side of the task-efficiency plan (architecture/task-efficiency-1207.md §3.6/§4). Exporters
+(fusion-bench#142, fusion-gateway#790) wire in later; fusion-ops owns the facts, the watermarked JSONL import
+(`fusion-ops-job -job=taskproj -taskproj-file=…`) and the tenant-pinned read contracts. Accounting invariants:
+unknown usage stays NULL and renders as a lower bound; incomplete cohorts suppress winner verdicts
+(`insufficient_evidence`); every read carries `schema_version` / `accounting_version` / `as_of` / `sample_count`.
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/task-usage?tenant=&item=[&product=]` | Single-item bill: attempts, model calls, known/estimated tokens, unknown calls, per-attempt stages, completeness |
+| `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | Arm comparison; verdict suppressed unless both cohorts complete with accepted items |
+| `GET /api/task-weekly?tenant=&start=&end=` | ISO-week aggregate: samples, accepted, known tokens, coverage % (only when denominator known), rework-heavy items |
+
+All three reject an empty or wildcard (`*`) tenant — reads never cross tenants.
 
 ## Broker (issue #10)
 
@@ -127,6 +144,7 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` — record drafted issue, stops re-drafting |
 | `POST /api/clusters/close` | `{"cluster_key"}` — mark issue closed, stops drafting |
 | `POST /api/jobs/retention` | Trigger one retention pass (drills / manual runs) |
+| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` | Task-efficiency reads (issue #30; tenant-pinned, see section above) |
 
 ## Configuration (env)
 

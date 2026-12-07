@@ -38,6 +38,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/tickets", s.handleTickets)
 	mux.HandleFunc("GET /api/tickets/summary", s.handleTicketSummary)
 	mux.HandleFunc("POST /api/tickets/{id}/status", s.handleTicketStatus)
+	mux.HandleFunc("GET /api/task-usage", s.handleTaskUsage)
+	mux.HandleFunc("GET /api/task-cohort-compare", s.handleTaskCohortCompare)
+	mux.HandleFunc("GET /api/task-weekly", s.handleTaskWeekly)
 	return mux
 }
 

@@ -1,0 +1,227 @@
+package taskproj
+
+import (
+    "context"
+    "errors"
+    "os"
+    "path/filepath"
+    "testing"
+    "time"
+
+    "github.com/dahai80/fusion-ops/internal/testutil"
+)
+
+func i64(v int64) *int64 { return &v }
+
+func ev(id, item string, mods ...func(*Event)) Event {
+    e := Event{
+        EventID: id, WorkItemID: item, Product: "factory",
+        AttemptID: "a1", LogicalCallID: "call-" + id, Arm: "baseline",
+        UsageQuality: QualityReported, Status: "ok",
+        InputTokens: i64(100), OutputTokens: i64(50),
+        EventTime: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+    }
+    for _, m := range mods {
+        m(&e)
+    }
+    return e
+}
+
+func TestUpsertEventsIdempotentAndCallKeyDedupe(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    n, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{ev("e1", "W1"), ev("e2", "W1")})
+    if err != nil || n != 2 {
+        t.Fatalf("first: n=%d err=%v", n, err)
+    }
+    // Same (tenant, source, event_id) replay: no-op.
+    n, err = UpsertEvents(ctx, pool, "t1", "cowork", []Event{ev("e1", "W1")})
+    if err != nil || n != 0 {
+        t.Fatalf("replay: n=%d err=%v", n, err)
+    }
+    // Same logical call, different source (gateway plane): deduped by call key.
+    dup := ev("e1g", "W1", func(e *Event) { e.LogicalCallID = "call-e1" })
+    n, err = UpsertEvents(ctx, pool, "t1", "gateway", []Event{dup})
+    if err != nil || n != 0 {
+        t.Fatalf("call-key dedupe: n=%d err=%v", n, err)
+    }
+}
+
+func TestUnknownUsageNeverCoercedToZero(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    aborted := ev("e3", "W2", func(e *Event) {
+        e.AttemptID = "a2"
+        e.InputTokens = nil
+        e.OutputTokens = nil
+        e.UsageQuality = QualityUnknown
+        e.Status = "aborted"
+    })
+    if _, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{aborted}); err != nil {
+        t.Fatalf("upsert: %v", err)
+    }
+    if err := UpsertItem(ctx, pool, Item{TenantID: "t1", Product: "factory", WorkItemID: "W2", Outcome: "accepted"}); err != nil {
+        t.Fatalf("item: %v", err)
+    }
+    u, err := GetItemUsage(ctx, pool, "t1", "", "W2")
+    if err != nil {
+        t.Fatalf("usage: %v", err)
+    }
+    if u.KnownTokens != 0 && u.KnownLowerBound {
+        t.Errorf("known tokens = %d", u.KnownTokens)
+    }
+    if u.KnownTokens != 0 {
+        t.Errorf("known tokens = %d, want 0 (lower bound, not lie)", u.KnownTokens)
+    }
+    if u.UnknownCalls != 1 || u.Completeness != "partial" || !u.KnownLowerBound || u.Comparable {
+        t.Errorf("usage = %+v", u)
+    }
+    var in, out *int64
+    if err := pool.QueryRow(ctx,
+        `SELECT input_tokens, output_tokens FROM task_call_events WHERE event_id='e3'`).Scan(&in, &out); err != nil {
+        t.Fatalf("row: %v", err)
+    }
+    if in != nil || out != nil {
+        t.Errorf("unknown usage stored as non-NULL: %v %v", in, out)
+    }
+}
+
+func TestCrossTenantReadRejected(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    if _, err := UpsertEvents(ctx, pool, "tenant-a", "cowork", []Event{ev("e1", "W1")}); err != nil {
+        t.Fatalf("upsert: %v", err)
+    }
+    if err := UpsertItem(ctx, pool, Item{TenantID: "tenant-a", Product: "factory", WorkItemID: "W1", Outcome: "accepted"}); err != nil {
+        t.Fatalf("item: %v", err)
+    }
+    // Other tenant: not found — no leak.
+    if _, err := GetItemUsage(ctx, pool, "tenant-b", "", "W1"); !errors.Is(err, ErrNotFound) {
+        t.Errorf("cross-tenant read err = %v, want ErrNotFound", err)
+    }
+    // Wildcard tenant: rejected outright.
+    if _, err := GetItemUsage(ctx, pool, "", "", "W1"); err == nil {
+        t.Error("wildcard tenant accepted")
+    }
+    if _, err := CompareCohorts(ctx, pool, "", "a", "b"); err == nil {
+        t.Error("wildcard tenant accepted in compare")
+    }
+    if _, err := Weekly(ctx, pool, "*", time.Now(), time.Now().Add(time.Hour)); err == nil {
+        t.Error("wildcard tenant accepted in weekly")
+    }
+}
+
+func TestCompareCohortsSuppressesIncompleteVerdicts(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    seed := func(arm, item string, accepted bool, unknown bool) {
+        q := QualityReported
+        var in *int64 = i64(100)
+        if unknown {
+            q = QualityUnknown
+            in = nil
+        }
+        e := ev("e-"+item, item, func(e *Event) { e.Arm = arm; e.UsageQuality = q; e.InputTokens = in })
+        if _, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{e}); err != nil {
+            t.Fatalf("upsert: %v", err)
+        }
+        outcome := "accepted"
+        if !accepted {
+            outcome = "rejected"
+        }
+        if err := UpsertItem(ctx, pool, Item{TenantID: "t1", Product: "factory", WorkItemID: item, Outcome: outcome}); err != nil {
+            t.Fatalf("item: %v", err)
+        }
+    }
+    // Complete baseline (2 accepted x 150 tokens = 150/accepted) vs
+    // incomplete candidate (unknown usage): comparable=false, verdict
+    // suppressed.
+    seed("baseline", "B1", true, false)
+    seed("baseline", "B2", true, false)
+    seed("candidate", "C1", true, true)
+    c, err := CompareCohorts(ctx, pool, "t1", "baseline", "candidate")
+    if err != nil {
+        t.Fatalf("compare: %v", err)
+    }
+    if c.Comparable || c.Verdict != "insufficient_evidence" || c.DeltaPct != nil {
+        t.Errorf("incomplete compare = %+v", c)
+    }
+    // Complete both: candidate half the tokens per accepted item
+    // (C2 confirmed_zero, still in the accepted denominator).
+    seed("candidate", "C2", true, false)
+    if _, err := pool.Exec(ctx,
+        `UPDATE task_call_events SET usage_quality = 'confirmed_zero', input_tokens = NULL, output_tokens = NULL WHERE work_item_id = 'C1'`); err != nil {
+        t.Fatalf("zero C1: %v", err)
+    }
+    c, err = CompareCohorts(ctx, pool, "t1", "baseline", "candidate")
+    if err != nil {
+        t.Fatalf("compare2: %v", err)
+    }
+    if !c.Comparable || c.Verdict != "candidate_more_efficient" || c.DeltaPct == nil || *c.DeltaPct > -10 {
+        t.Errorf("complete compare = %+v", c)
+    }
+    if c.Baseline.TokensPerAccepted != 150 || c.Candidate.TokensPerAccepted != 75 {
+        t.Errorf("per-accepted: base=%d cand=%d, want 150/75",
+            c.Baseline.TokensPerAccepted, c.Candidate.TokensPerAccepted)
+    }
+}
+
+func TestWeeklyAggregatesAndRework(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+    end := start.AddDate(0, 0, 8) // first_seen_at defaults to now(); keep inside window
+    // W1: 3 attempts (2 distinct), reported, 900 tokens.
+    for i, att := range []string{"a1", "a1", "a2"} {
+        e := ev("w1-"+string(rune('0'+i)), "W1", func(e *Event) { e.AttemptID = att })
+        if _, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{e}); err != nil {
+            t.Fatalf("upsert: %v", err)
+        }
+    }
+    if err := UpsertItem(ctx, pool, Item{TenantID: "t1", Product: "factory", WorkItemID: "W1", Outcome: "accepted"}); err != nil {
+        t.Fatalf("item: %v", err)
+    }
+    w, err := Weekly(ctx, pool, "t1", start, end)
+    if err != nil {
+        t.Fatalf("weekly: %v", err)
+    }
+    if w.Period != "2026-W49" || w.SampleCount != 1 || w.AcceptedCount != 1 || w.KnownTokens != 450 {
+        t.Errorf("weekly = %+v", w)
+    }
+    if w.CoveragePct == nil || *w.CoveragePct != 100 {
+        t.Errorf("coverage = %v", w.CoveragePct)
+    }
+    if len(w.ReworkItems) != 1 || w.ReworkItems[0].WorkItemID != "W1" || w.ReworkItems[0].Attempts != 2 {
+        t.Errorf("rework = %+v", w.ReworkItems)
+    }
+}
+
+func TestWatermarkRoundtripAndImportFile(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    if _, err := LoadWatermark(ctx, pool, "t1", "cowork"); err != nil {
+        t.Fatalf("empty watermark: %v", err)
+    }
+    ts := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+    if err := SaveWatermark(ctx, pool, Watermark{TenantID: "t1", Source: "cowork", LastEventID: "e9", LastEventTime: ts}); err != nil {
+        t.Fatalf("save: %v", err)
+    }
+    w, err := LoadWatermark(ctx, pool, "t1", "cowork")
+    if err != nil || w.LastEventID != "e9" || !w.LastEventTime.Equal(ts) {
+        t.Fatalf("roundtrip: %+v %v", w, err)
+    }
+
+    dir := t.TempDir()
+    path := filepath.Join(dir, "export.jsonl")
+    body := `{"tenant":"t1","source":"cowork","events":[{"event_id":"i1","work_item_id":"W9","product":"factory","event_time":"2026-12-01T10:00:00Z","usage_quality":"reported","input_tokens":10,"output_tokens":5}],"items":[{"tenant_id":"t1","product":"factory","work_item_id":"W9","outcome":"accepted"}],"watermark":{"last_event_id":"i1","last_event_time":"2026-12-01T10:00:00Z"}}` + "\n"
+    if err := os.WriteFile(path, []byte(body+body), 0o600); err != nil {
+        t.Fatalf("write: %v", err)
+    }
+    n, items, err := ImportFile(ctx, pool, path)
+    if err != nil || n != 1 { // events dedupe on replay, items upsert idempotently
+        t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
+    }
+    if items != 2 { // item counter = processed (UpsertItem has no row-diff)
+        t.Errorf("items=%d, want 2", items)
+    }
+}
