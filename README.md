@@ -84,9 +84,8 @@ shared API key — see `docs/operations.md` § fusion-artifacts-engine.
 
 ## Task-efficiency projection (issue #30)
 
-Storage + read side of the task-efficiency plan (architecture/task-efficiency-1207.md §3.6/§4). Exporters
-(fusion-bench#142, fusion-gateway#790) wire in later; fusion-ops owns the facts, the watermarked JSONL import
-(`fusion-ops-job -job=taskproj -taskproj-file=…`) and the tenant-pinned read contracts. Accounting invariants:
+Storage + read side of the task-efficiency plan (architecture/task-efficiency-1207.md §3.6/§4). fusion-ops owns the facts, the watermarked JSONL import
+(`fusion-ops-job -job=taskproj -taskproj-file=…`) and the tenant-pinned read contracts. The importer auto-detects lines in the fusion-bench accounting bill format (bench#142: `model_calls`/`work_item.final_status`/`usage_source`; `-taskproj-source` labels the batch, default `bench`) — unknown usage in a bench bill (literal 0) is stored NULL, never accounted as zero. Gateway side carries the task keys upstream (gateway#790). Accounting invariants:
 unknown usage stays NULL and renders as a lower bound; incomplete cohorts suppress winner verdicts
 (`insufficient_evidence`); every read carries `schema_version` / `accounting_version` / `as_of` / `sample_count`.
 

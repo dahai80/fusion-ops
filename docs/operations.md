@@ -75,12 +75,16 @@ Failures exit non-zero and surface in supervisor health history.
 ## Task-efficiency projection (issue #30)
 
 Storage + read side of the task-efficiency plan
-(architecture/task-efficiency-1207.md §3.6/§4). Exporters (fusion-bench#142,
-fusion-gateway#790) wire in later; fusion-ops owns the facts tables
-(`task_items`, `task_call_events`, `task_export_watermarks`, migration 0011),
-the watermarked JSONL import and the tenant-pinned read contracts.
+(architecture/task-efficiency-1207.md §3.6/§4). fusion-ops owns the facts
+tables (`task_items`, `task_call_events`, `task_export_watermarks`, migration
+0011), the watermarked JSONL import and the tenant-pinned read contracts.
+Producers emit either the native record or the fusion-bench accounting bill
+format (bench#142); the gateway carries work-item/attempt/arm keys upstream
+(gateway#790).
 
-Import (incremental, replay-safe):
+Import (incremental, replay-safe; lines in bench bill format are
+auto-detected and mapped — `usage_source: unknown` is stored with NULL
+tokens even though the bill carries a literal 0):
 
 ```bash
 fusion-ops-job -job=taskproj -taskproj-file=/path/to/export.jsonl
