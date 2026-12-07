@@ -10,6 +10,7 @@ import (
 	"github.com/dahai80/fusion-ops/internal/cluster"
 	"github.com/dahai80/fusion-ops/internal/retention"
 	"github.com/dahai80/fusion-ops/internal/store"
+	"github.com/dahai80/fusion-ops/internal/taskproj"
 )
 
 // fusion-ops-job runs a single maintenance pass and exits. Supervisor T2
@@ -20,8 +21,9 @@ func main() {
 	if dsn == "" {
 		dsn = "postgres://127.0.0.1:5432/fusion_ops?sslmode=disable"
 	}
-	job := flag.String("job", "retention", "job to run: retention|cluster|migrate")
+	job := flag.String("job", "retention", "job to run: retention|cluster|migrate|taskproj")
 	dir := flag.String("dir", "migrations", "migrations directory (migrate job)")
+	taskprojFile := flag.String("taskproj-file", "", "JSONL export to import (taskproj job)")
 	flag.Parse()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -55,6 +57,17 @@ func main() {
 			os.Exit(1)
 		}
 		slog.Info("job: cluster done", "clusters_upserted", n)
+	case "taskproj":
+		if *taskprojFile == "" {
+			slog.Error("job: taskproj requires -taskproj-file=<jsonl export>")
+			os.Exit(2)
+		}
+		events, items, err := taskproj.ImportFile(ctx, pool, *taskprojFile)
+		if err != nil {
+			slog.Error("job: taskproj import failed", "error", err)
+			os.Exit(1)
+		}
+		slog.Info("job: taskproj import done", "events_inserted", events, "items_upserted", items)
 	default:
 		slog.Error("job: unknown job", "job", *job)
 		os.Exit(2)

@@ -8,7 +8,7 @@ Fusion 飞轮的运营数据仓库（architecture/fusion-flywheel-1119.md）：�
 |---|---|
 | `cmd/migrate` | 独立的部署期迁移执行器（幂等，advisory-locked） |
 | `cmd/fusion-ops` | API 服务：阈值查询 + issue 回填 + 周期性聚类；缺少 DB 权限时 fail-closed |
-| `cmd/fusion-ops-job` | 一次性维护任务（`-job=retention\|cluster\|migrate`），供 supervisor T2 调度 |
+| `cmd/fusion-ops-job` | 一次性维护任务（`-job=retention\|cluster\|migrate\|taskproj`），供 supervisor T2 调度；`-job=taskproj -taskproj-file=<jsonl>` 导入仅元数据的任务效率导出（issue #30） |
 | `cmd/fusion-ops-probe` | 黑盒站点健康探测（issue #4）：HTTP 路径 + TLS 到期 + DNS 与期望 IP 比对；2 轮防抖；经 supervisor 通道 webhook 告警 |
 | `cmd/fusion-broker` | fusion-link 设备 broker（issue #10）：nginx `/link/` 后的 WSS 端点，`fusion_ops` 中的设备注册表 + 24h 任务邮箱，Prometheus 指标在 `:11401` |
 | `cmd/fusion-ops-clean` | 计划垃圾/日志清扫（issue #15）：glob 策略 + 年龄下限 + 单次运行大小预算，默认 dry-run，每个决定都审计进 `cleanup_audit`；绝不触碰 git 跟踪文件。两阶段确认（issue #17）：实删必须先审 plan 清单（`-confirm` 且候选集指纹一致），确认后的文件先进 7 天隔离区、到期才真删；模型权重（`checkpoints/`、`*.safetensors`、`*.gguf`、`*.ckpt`、`*.pt`、`*.pth`）永不进候选。VPS timer 04:10（`/opt/fusion-ops`）；Mac launchd 10:00（`~/fusion`，见 docs/operations.md） |
@@ -60,6 +60,19 @@ VPS 上还托管 `fusion-artifacts-engine`（issue #22，端口 11451，仅本�
 - `device_registry` — fusion-link 绑定设备（issue #10）；token 以 sha256 哈希存储，状态镜像在线连接；hello 上报的 hostname/platform、心跳健康快照与 console `tags`（issue #11）
 - `task_mailbox` — 为离线设备暂存的任务；由 retention 任务执行 24h TTL，按 (device, task) 幂等；宽状态机 + steps/error 读模型（issue #11）
 - `task_events` — 尽力而为的任务进度历史（设备 `task.event` 上行，issue #11）
+- `task_items` / `task_call_events` / `task_export_watermarks` — 任务效率投影（issue #30，migration 0011）：仅元数据的工作项结果 + 模型调用 token 事实，按 `(tenant, source, event_id)` 幂等，`logical_call_id` 跨源去重；未知用量持久化为 NULL（绝不强转 0）；按 (tenant, source) 的导出水线支持增量重放
+
+## 任务效率投影（issue #30）
+
+任务效率方案（architecture/task-efficiency-1207.md §3.6/§4）的存储 + 读取侧。导出端（fusion-bench#142、fusion-gateway#790）后续接线；fusion-ops 持有事实表、带水线的 JSONL 导入（`fusion-ops-job -job=taskproj -taskproj-file=…`）与租户锚定的读契约。记账不变量：未知用量保持 NULL 并以下界呈现；不完整 cohort 抑制胜负判定（`insufficient_evidence`）；每次读取都带 `schema_version` / `accounting_version` / `as_of` / `sample_count`。
+
+| 端点 | 说明 |
+|---|---|
+| `GET /api/task-usage?tenant=&item=[&product=]` | 单项账单：尝试次数、模型调用、已知/估计 token、未知调用数、按尝试分段、完整性 |
+| `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | 分臂对比；除非两臂完整且都有 accepted 项，否则判定被抑制 |
+| `GET /api/task-weekly?tenant=&start=&end=` | ISO 周聚合：样本、accepted、已知 token、覆盖率 %（仅在分母已知时给出）、返工重的条目 |
+
+三个接口都拒绝空或通配（`*`）租户——读取绝不跨租户。
 
 ## Broker（issue #10）
 
@@ -95,6 +108,7 @@ go run ./cmd/fusion-broker
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` —— 记录已起草 issue，停止重复起草 |
 | `POST /api/clusters/close` | `{"cluster_key"}` —— 标记 issue 已关闭，停止起草 |
 | `POST /api/jobs/retention` | 触发一轮 retention（演练 / 手动运行） |
+| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` | 任务效率读取（issue #30；租户锚定，见上节） |
 
 ## 配置（环境变量）
 

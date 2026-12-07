@@ -273,7 +273,23 @@ func TestBrokerOnlineDispatchAndEvents(t *testing.T) {
 	}
 	time.Sleep(200 * time.Millisecond)
 	c.Close(websocket.StatusNormalClosure, "")
-	time.Sleep(200 * time.Millisecond)
+	// Poll for the offline transition instead of a fixed sleep: under load
+	// the hub writes the event asynchronously and 200ms is not a bound.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		events := f.brokerEvents()
+		kinds := map[string]int{}
+		for _, e := range events {
+			kinds[e["type"].(string)]++
+		}
+		if kinds["device_offline"] >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("offline transition never recorded: %v", kinds)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 
 	events := f.brokerEvents()
 	kinds := map[string]int{}
