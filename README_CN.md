@@ -64,7 +64,7 @@ VPS 上还托管 `fusion-artifacts-engine`（issue #22，端口 11451，仅本�
 
 ## 任务效率投影（issue #30）
 
-任务效率方案（architecture/task-efficiency-1207.md §3.6/§4）的存储 + 读取侧。导出端（fusion-bench#142、fusion-gateway#790）后续接线；fusion-ops 持有事实表、带水线的 JSONL 导入（`fusion-ops-job -job=taskproj -taskproj-file=…`）与租户锚定的读契约。记账不变量：未知用量保持 NULL 并以下界呈现；不完整 cohort 抑制胜负判定（`insufficient_evidence`）；每次读取都带 `schema_version` / `accounting_version` / `as_of` / `sample_count`。
+任务效率方案（architecture/task-efficiency-1207.md §3.6/§4）的存储 + 读取侧。fusion-ops 持有事实表、带水线的 JSONL 导入（`fusion-ops-job -job=taskproj -taskproj-file=…`）与租户锚定的读契约。导入器自动识别 fusion-bench 记账账单格式（bench#142：`model_calls`/`work_item.final_status`/`usage_source`；`-taskproj-source` 标注批次，默认 `bench`）——bench 账单里 unknown 用量（字面 0）入库为 NULL，绝不按 0 记账。网关侧已在调用链携带任务键（gateway#790）。记账不变量：未知用量保持 NULL 并以下界呈现；不完整 cohort 抑制胜负判定（`insufficient_evidence`）；每次读取都带 `schema_version` / `accounting_version` / `as_of` / `sample_count`。
 
 | 端点 | 说明 |
 |---|---|

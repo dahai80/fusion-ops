@@ -217,11 +217,57 @@ func TestWatermarkRoundtripAndImportFile(t *testing.T) {
     if err := os.WriteFile(path, []byte(body+body), 0o600); err != nil {
         t.Fatalf("write: %v", err)
     }
-    n, items, err := ImportFile(ctx, pool, path)
+    n, items, err := ImportFile(ctx, pool, path, "bench")
     if err != nil || n != 1 { // events dedupe on replay, items upsert idempotently
         t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
     }
     if items != 2 { // item counter = processed (UpsertItem has no row-diff)
         t.Errorf("items=%d, want 2", items)
+    }
+}
+
+func TestImportBenchBillFormat(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    // Mirrors the fusion-bench#142 golden layout (stream-abort-unknown):
+    // one reported call, one unknown call with literal 0 tokens, plus the
+    // bench field vocabulary (final_status, accepted_rule_version,
+    // upstream_call_id, usage_source).
+    bill := `{"schema_version":"1.0.0","accounting_version":"1.0.0","cohort":"g1","work_item":{"tenant_id":"tb","product":"compare-suite","work_item_id":"wi-1","business_ref":"task/1","task_type":"code-fix","accepted_rule_version":"verify-v1","final_status":"cancelled","final_status_at":"2026-12-07T12:10:00Z"},"attempts":[{"attempt_id":"att-1","trace_id":"tr-1","arm":"own","started_at":"2026-12-07T12:05:00Z"}],"model_calls":[{"logical_call_id":"c1","upstream_call_id":"up-1","work_item_id":"wi-1","attempt_id":"att-1","model":"m1","usage_source":"reported","input_tokens":5000,"output_tokens":0},{"logical_call_id":"c2","upstream_call_id":"up-2","work_item_id":"wi-1","attempt_id":"att-1","model":"m1","usage_source":"unknown","input_tokens":0,"output_tokens":0}],"outcomes":[{"work_item_id":"wi-1","status":"cancelled","decided_at":"2026-12-07T12:10:00Z"}]}` + "\n"
+    dir := t.TempDir()
+    path := filepath.Join(dir, "bill.jsonl")
+    if err := os.WriteFile(path, []byte(bill+bill), 0o600); err != nil {
+        t.Fatalf("write: %v", err)
+    }
+    n, items, err := ImportFile(ctx, pool, path, "bench")
+    if err != nil || n != 2 || items != 2 {
+        t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
+    }
+    // Unknown call must be stored with NULL tokens (bench carries literal 0).
+    var in, out *int64
+    if err := pool.QueryRow(ctx,
+        `SELECT input_tokens, output_tokens FROM task_call_events WHERE event_id='up-2'`).Scan(&in, &out); err != nil {
+        t.Fatalf("row: %v", err)
+    }
+    if in != nil || out != nil {
+        t.Errorf("unknown usage stored as non-NULL: %v %v", in, out)
+    }
+    // Field mapping + attempt join.
+    var arm, trace, quality string
+    if err := pool.QueryRow(ctx,
+        `SELECT arm, trace_id, usage_quality FROM task_call_events WHERE event_id='up-1'`).Scan(&arm, &trace, &quality); err != nil {
+        t.Fatalf("row: %v", err)
+    }
+    if arm != "own" || trace != "tr-1" || quality != "reported" {
+        t.Errorf("mapping: arm=%q trace=%q quality=%q", arm, trace, quality)
+    }
+    var outcome string
+    var acceptedAt *time.Time
+    if err := pool.QueryRow(ctx,
+        `SELECT outcome, accepted_at FROM task_items WHERE tenant_id='tb' AND work_item_id='wi-1'`).Scan(&outcome, &acceptedAt); err != nil {
+        t.Fatalf("item: %v", err)
+    }
+    if outcome != "cancelled" || acceptedAt == nil {
+        t.Errorf("item mapping: outcome=%q accepted_at=%v", outcome, acceptedAt)
     }
 }

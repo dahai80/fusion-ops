@@ -24,6 +24,7 @@ func main() {
 	job := flag.String("job", "retention", "job to run: retention|cluster|migrate|taskproj")
 	dir := flag.String("dir", "migrations", "migrations directory (migrate job)")
 	taskprojFile := flag.String("taskproj-file", "", "JSONL export to import (taskproj job)")
+	taskprojSource := flag.String("taskproj-source", "bench", "source label for bench-bill lines (taskproj job)")
 	flag.Parse()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
@@ -62,7 +63,7 @@ func main() {
 			slog.Error("job: taskproj requires -taskproj-file=<jsonl export>")
 			os.Exit(2)
 		}
-		events, items, err := taskproj.ImportFile(ctx, pool, *taskprojFile)
+		events, items, err := taskproj.ImportFile(ctx, pool, *taskprojFile, *taskprojSource)
 		if err != nil {
 			slog.Error("job: taskproj import failed", "error", err)
 			os.Exit(1)

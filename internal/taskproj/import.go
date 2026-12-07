@@ -18,10 +18,12 @@ import (
 //	{"tenant": "t1", "source": "cowork", "watermark": {"last_event_id": "...", "last_event_time": "..."},
 //	 "items": [{...work item fields...}], "events": [{...call fields...}]}
 //
+// Lines in the fusion-bench accounting bill format (bench#142, detected by
+// the "model_calls" key) are routed to ImportBenchBill under billSource.
 // The watermark in the record is saved only after every row of the record
 // upserted cleanly, so a failed import replays the whole file idempotently
 // ((tenant, source, event_id) conflicts are no-ops).
-func ImportFile(ctx context.Context, pool *pgxpool.Pool, path string) (eventsInserted int, itemsUpserted int, err error) {
+func ImportFile(ctx context.Context, pool *pgxpool.Pool, path, billSource string) (eventsInserted int, itemsUpserted int, err error) {
     f, err := os.Open(path)
     if err != nil {
         return 0, 0, fmt.Errorf("open export: %w", err)
@@ -34,6 +36,16 @@ func ImportFile(ctx context.Context, pool *pgxpool.Pool, path string) (eventsIns
         lineN++
         line := sc.Bytes()
         if len(line) == 0 {
+            continue
+        }
+        if isBenchBill(line) {
+            n, items, berr := ImportBenchBill(ctx, pool, line, billSource)
+            eventsInserted += n
+            itemsUpserted += items
+            if berr != nil {
+                return eventsInserted, itemsUpserted, fmt.Errorf("line %d: %w", lineN, berr)
+            }
+            slog.Info("taskproj: bench bill imported", "line", lineN, "events", n, "items", items)
             continue
         }
         var rec struct {
@@ -78,4 +90,15 @@ func ImportFile(ctx context.Context, pool *pgxpool.Pool, path string) (eventsIns
             "source", rec.Source, "events", len(rec.Events), "items", len(rec.Items))
     }
     return eventsInserted, itemsUpserted, sc.Err()
+}
+
+// isBenchBill sniffs one line for the bench bill format (bench#142): the
+// "model_calls" key only exists there, never in the native record.
+func isBenchBill(line []byte) bool {
+    var probe map[string]json.RawMessage
+    if err := json.Unmarshal(line, &probe); err != nil {
+        return false
+    }
+    _, ok := probe["model_calls"]
+    return ok
 }
