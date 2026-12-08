@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -19,9 +20,19 @@ import (
 // through fusion-gateway (:11432), never exposed directly.
 type Server struct {
 	pool *pgxpool.Pool
+	// Read-only JSON file surfaces (issue #32). Empty = surface
+	// unavailable; handlers answer 503 rather than pretending.
+	evalReportsDir      string
+	episodeManifestsDir string
 }
 
-func NewServer(pool *pgxpool.Pool) *Server { return &Server{pool: pool} }
+func NewServer(pool *pgxpool.Pool) *Server {
+	return &Server{
+		pool:                pool,
+		evalReportsDir:      os.Getenv("FUSION_OPS_EVAL_REPORTS_DIR"),
+		episodeManifestsDir: os.Getenv("FUSION_OPS_EPISODE_MANIFESTS_DIR"),
+	}
+}
 
 // Handler exposes the router for httptest and embedding.
 func (s *Server) Handler() http.Handler { return s.routes() }
@@ -39,8 +50,13 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/tickets/summary", s.handleTicketSummary)
 	mux.HandleFunc("POST /api/tickets/{id}/status", s.handleTicketStatus)
 	mux.HandleFunc("GET /api/task-usage", s.handleTaskUsage)
+	mux.HandleFunc("GET /api/task-items", s.handleTaskItems)
 	mux.HandleFunc("GET /api/task-cohort-compare", s.handleTaskCohortCompare)
 	mux.HandleFunc("GET /api/task-weekly", s.handleTaskWeekly)
+	mux.HandleFunc("GET /api/eval-reports", s.handleEvalReports)
+	mux.HandleFunc("GET /api/eval-reports/{name}", s.handleEvalReport)
+	mux.HandleFunc("GET /api/episode-manifests", s.handleEpisodeManifests)
+	mux.HandleFunc("GET /api/episode-manifests/{name}", s.handleEpisodeManifest)
 	return mux
 }
 
