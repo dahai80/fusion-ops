@@ -84,7 +84,11 @@ format (bench#142); the gateway carries work-item/attempt/arm keys upstream
 
 Import (incremental, replay-safe; lines in bench bill format are
 auto-detected and mapped — `usage_source: unknown` is stored with NULL
-tokens even though the bill carries a literal 0):
+tokens even though the bill carries a literal 0; lines in the harness
+stage-1b settlement format (`request_id` + `metrics`, or a
+`{"settlements":[…]}` batch) map stage-0 effective compute onto
+input/output with cache kept separate — a settlement without a usage
+report stays unknown/NULL, never free):
 
 ```bash
 fusion-ops-job -job=taskproj -taskproj-file=/path/to/export.jsonl
