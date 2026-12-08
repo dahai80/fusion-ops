@@ -11,7 +11,7 @@
 class FusionOps < Formula
     desc "Fusion ops-data flywheel — ops store API, broker, probe and jobs"
     homepage "https://github.com/dahai80/fusion-ops"
-    version "0.0.24"
+    version "0.0.25"
     license "MIT"
 
     base_url = "https://github.com/dahai80/fusion-ops/releases/download/v#{version}"
