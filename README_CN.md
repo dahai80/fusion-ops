@@ -71,6 +71,7 @@ VPS 上还托管 `fusion-artifacts-engine`（issue #22，端口 11451，仅本�
 | `GET /api/task-usage?tenant=&item=[&product=]` | 单项账单：尝试次数、模型调用、已知/估计 token、未知调用数、按尝试分段、完整性 |
 | `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | 分臂对比；除非两臂完整且都有 accepted 项，否则判定被抑制 |
 | `GET /api/task-weekly?tenant=&start=&end=` | ISO 周聚合：样本、accepted、已知 token、覆盖率 %（仅在分母已知时给出）、返工重的条目 |
+| `GET /api/task-items?tenant=&limit=[&product=]` | 近期工作项列表（新→旧）：outcome、任务类型、accepted_at、单项完整性提示（调用数 / unknown 调用 / 已知 token）|
 
 三个接口都拒绝空或通配（`*`）租户——读取绝不跨租户。
 
@@ -108,6 +109,9 @@ go run ./cmd/fusion-broker
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` —— 记录已起草 issue，停止重复起草 |
 | `POST /api/clusters/close` | `{"cluster_key"}` —— 标记 issue 已关闭，停止起草 |
 | `POST /api/jobs/retention` | 触发一轮 retention（演练 / 手动运行） |
+| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` / `GET /api/task-items` | 任务效率读接口（issue #30/#32；租户绑定，见上节） |
+| `GET /api/eval-reports[?limit=]` / `GET /api/eval-reports/{name}` | 只读 eval 报告服务（issue #32），目录由 `FUSION_OPS_EVAL_REPORTS_DIR` 配置；列表窥探 `run_id` / `gate_decision.decision` |
+| `GET /api/episode-manifests[?limit=]` / `GET /api/episode-manifests/{name}` | 只读 episode manifest 服务（issue #32），目录由 `FUSION_OPS_EPISODE_MANIFESTS_DIR` 配置；列表窥探 `records_total` / `records_passed` |
 | `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` | 任务效率读取（issue #30；租户锚定，见上节） |
 
 ## 配置（环境变量）

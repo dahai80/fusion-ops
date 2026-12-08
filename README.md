@@ -94,8 +94,9 @@ unknown usage stays NULL and renders as a lower bound; incomplete cohorts suppre
 | `GET /api/task-usage?tenant=&item=[&product=]` | Single-item bill: attempts, model calls, known/estimated tokens, unknown calls, per-attempt stages, completeness |
 | `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | Arm comparison; verdict suppressed unless both cohorts complete with accepted items |
 | `GET /api/task-weekly?tenant=&start=&end=` | ISO-week aggregate: samples, accepted, known tokens, coverage % (only when denominator known), rework-heavy items |
+| `GET /api/task-items?tenant=&limit=[&product=]` | Recent work items, newest first: outcome, task type, accepted_at, per-item completeness hint (calls / unknown calls / known tokens) |
 
-All three reject an empty or wildcard (`*`) tenant — reads never cross tenants.
+All task reads reject an empty or wildcard (`*`) tenant — reads never cross tenants.
 
 ## Broker (issue #10)
 
@@ -143,7 +144,9 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` — record drafted issue, stops re-drafting |
 | `POST /api/clusters/close` | `{"cluster_key"}` — mark issue closed, stops drafting |
 | `POST /api/jobs/retention` | Trigger one retention pass (drills / manual runs) |
-| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` | Task-efficiency reads (issue #30; tenant-pinned, see section above) |
+| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` / `GET /api/task-items` | Task-efficiency reads (issue #30/#32; tenant-pinned, see section above) |
+| `GET /api/eval-reports[?limit=]` / `GET /api/eval-reports/{name}` | Read-only eval report serving (issue #32) from `FUSION_OPS_EVAL_REPORTS_DIR`; list peeks `run_id` / `gate_decision.decision` |
+| `GET /api/episode-manifests[?limit=]` / `GET /api/episode-manifests/{name}` | Read-only episode manifest serving (issue #32) from `FUSION_OPS_EPISODE_MANIFESTS_DIR`; list peeks `records_total` / `records_passed` |
 
 ## Configuration (env)
 

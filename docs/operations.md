@@ -108,10 +108,38 @@ Reads (all on :11400, tenant-pinned — empty or `*` tenant rejected):
 | `GET /api/task-usage?tenant=&item=[&product=]` | Single-item bill: attempts, model calls, known/estimated tokens, unknown calls, per-attempt stages, completeness (`complete`/`partial`), `known_lower_bound` flag |
 | `GET /api/task-cohort-compare?tenant=&baseline=&candidate=` | Arm comparison; verdict suppressed (`insufficient_evidence`) unless both cohorts complete with accepted items; `delta_pct` only when comparable |
 | `GET /api/task-weekly?tenant=&start=&end=` | ISO-week aggregate (`2026-W49` style): samples, accepted, known tokens, coverage % (disclosed only when the denominator is non-zero), top rework items |
+| `GET /api/task-items?tenant=&limit=[&product=]` | Recent work items (issue #32), newest first: outcome, task type, accepted_at, completeness hint (`model_calls` / `unknown_calls` / `known_tokens` aggregated from call events) |
 
 Every output carries `schema_version` / `accounting_version` / `as_of` /
 `sample_count` — snapshots are recomputable and versions are not silently
 mixed.
+
+### Workspace read surface (issue #32, RFC-012 stage 4)
+
+Three discovery/serving additions for the web-shell efficiency workspace:
+
+- `GET /api/task-items?tenant=&limit=[&product=]` — recent work items,
+  newest first, with a per-item completeness hint (`model_calls`,
+  `unknown_calls`, `known_tokens`) aggregated from `task_call_events`.
+  Tenant pinning identical to the other task reads.
+- `GET /api/eval-reports[?limit=]` + `GET /api/eval-reports/{name}` —
+  read-only serving of `eval_report_v1` JSON files from
+  `FUSION_OPS_EVAL_REPORTS_DIR` (e.g. `fusion-eval` nightly
+  `results/nightly/`). The list peeks `run_id`, `created_at` and
+  `gate_decision.decision` from each file so screens render decisions
+  without fetching every body.
+- `GET /api/episode-manifests[?limit=]` + `GET /api/episode-manifests/{name}`
+  — same pattern for stage-3b episode manifests
+  (`<output>.from_eval.json`) from `FUSION_OPS_EPISODE_MANIFESTS_DIR`,
+  peeking `source`, `records_total`, `records_passed`.
+
+Both file surfaces are read-only; filenames must match
+`^[A-Za-z0-9][A-Za-z0-9._-]*\.json$` (no traversal, no hidden files).
+Missing peeked fields render as null — never coerced. Unconfigured
+directory (env unset) answers 503 so the shell keeps its honest degraded
+state; a configured-but-missing directory yields an empty list. Metadata
+only — no raw prompts or tool payloads flow through any of these
+endpoints.
 
 ## Cleanup pass (issue #15)
 
