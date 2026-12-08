@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dahai80/fusion-ops/internal/taskproj"
 	"github.com/dahai80/fusion-ops/internal/testutil"
 )
 
@@ -192,5 +194,48 @@ func TestTicketsListStatusAndSummary(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tickets", nil))
 	if strings.Contains(rec.Body.String(), "a@x.com") {
 		t.Errorf("raw address leaked through the API")
+	}
+}
+
+// TestTaskUsageCrossTenant404 pins the HTTP contract (issue #33): a
+// cross-tenant item read maps ErrNotFound to 404, wildcard tenant to 400.
+func TestTaskUsageCrossTenant404(t *testing.T) {
+	pool := testutil.Fresh(t)
+	ctx := context.Background()
+	e := taskproj.Event{
+		EventID: "x1", WorkItemID: "XW1", Product: "factory",
+		UsageQuality: taskproj.QualityReported,
+		InputTokens:  func() *int64 { v := int64(10); return &v }(),
+		OutputTokens: func() *int64 { v := int64(5); return &v }(),
+		EventTime:    time.Now().UTC(),
+	}
+	if _, err := taskproj.UpsertEvents(ctx, pool, "tenant-a", "cowork", []taskproj.Event{e}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := taskproj.UpsertItem(ctx, pool, taskproj.Item{
+		TenantID: "tenant-a", Product: "factory", WorkItemID: "XW1", Outcome: "accepted",
+	}); err != nil {
+		t.Fatalf("item: %v", err)
+	}
+	s := NewServer(pool)
+	h := s.Handler()
+
+	// Owner reads fine.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/task-usage?tenant=tenant-a&item=XW1", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner read = %d", rec.Code)
+	}
+	// Cross tenant: 404, no leak.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/task-usage?tenant=tenant-b&item=XW1", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("cross-tenant read = %d, want 404", rec.Code)
+	}
+	// Wildcard tenant: 400 at the handler layer.
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/task-usage?tenant=*&item=XW1", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("wildcard read = %d, want 400", rec.Code)
 	}
 }

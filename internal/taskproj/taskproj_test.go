@@ -394,3 +394,77 @@ func TestListItemsTenantPinnedWithHint(t *testing.T) {
 		t.Error("wildcard tenant accepted")
 	}
 }
+
+func TestWildcardTenantPinnedAtLibraryLayer(t *testing.T) {
+	pool := testutil.Fresh(t)
+	ctx := context.Background()
+	// Real data lives under t1; the wildcard tenant must never see it.
+	if _, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{ev("w1", "W1")}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := UpsertItem(ctx, pool, Item{TenantID: "t1", Product: "factory", WorkItemID: "W1", Outcome: "accepted"}); err != nil {
+		t.Fatalf("item: %v", err)
+	}
+	// GetItemUsage("*"): rejected — no leak of t1 rows.
+	if _, err := GetItemUsage(ctx, pool, "*", "", "W1"); err == nil {
+		t.Error("wildcard usage accepted")
+	}
+	// CompareCohorts("*"): rejected outright.
+	if _, err := CompareCohorts(ctx, pool, "*", "a", "b"); err == nil {
+		t.Error("wildcard compare accepted")
+	}
+	// Weekly("*"): rejected outright.
+	now := time.Now()
+	if _, err := Weekly(ctx, pool, "*", now, now.Add(time.Hour)); err == nil {
+		t.Error("wildcard weekly accepted")
+	}
+	// The real tenant still reads fine (control).
+	if _, err := GetItemUsage(ctx, pool, "t1", "", "W1"); err != nil {
+		t.Errorf("control read failed: %v", err)
+	}
+}
+
+func TestWeeklyCoverageBranches(t *testing.T) {
+	pool := testutil.Fresh(t)
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(24 * time.Hour)
+	end := start.AddDate(0, 0, 1)
+
+	// Nil-denominator branch: no call events in the window -> CoveragePct
+	// stays nil (unknown denominators are never dressed up as 100%).
+	if err := UpsertItem(ctx, pool, Item{TenantID: "tw1", Product: "factory", WorkItemID: "NW1", Outcome: "accepted"}); err != nil {
+		t.Fatalf("item: %v", err)
+	}
+	w, err := Weekly(ctx, pool, "tw1", start, end)
+	if err != nil {
+		t.Fatalf("weekly: %v", err)
+	}
+	if w.SampleCount != 1 || w.CoveragePct != nil {
+		t.Errorf("nil-denominator weekly = %+v", w)
+	}
+
+	// Partial coverage branch: 1 reported + 1 unknown call -> 50%, partial.
+	reported := ev("wp1", "PW1", func(e *Event) { e.EventTime = start.Add(time.Hour) })
+	unknown := ev("wp2", "PW1", func(e *Event) {
+		e.EventTime = start.Add(2 * time.Hour)
+		e.UsageQuality = QualityUnknown
+		e.InputTokens = nil
+		e.OutputTokens = nil
+	})
+	if _, err := UpsertEvents(ctx, pool, "tw2", "cowork", []Event{reported, unknown}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := UpsertItem(ctx, pool, Item{TenantID: "tw2", Product: "factory", WorkItemID: "PW1", Outcome: "accepted"}); err != nil {
+		t.Fatalf("item tw2: %v", err)
+	}
+	w, err = Weekly(ctx, pool, "tw2", start, end)
+	if err != nil {
+		t.Fatalf("weekly2: %v", err)
+	}
+	if w.CoveragePct == nil || *w.CoveragePct != 50 {
+		t.Errorf("partial coverage = %v, want 50", w.CoveragePct)
+	}
+	if w.Completeness != "partial" || w.UnknownCalls != 1 {
+		t.Errorf("partial weekly = %+v", w)
+	}
+}
