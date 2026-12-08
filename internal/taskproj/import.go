@@ -23,7 +23,7 @@ import (
 // The watermark in the record is saved only after every row of the record
 // upserted cleanly, so a failed import replays the whole file idempotently
 // ((tenant, source, event_id) conflicts are no-ops).
-func ImportFile(ctx context.Context, pool *pgxpool.Pool, path, billSource string) (eventsInserted int, itemsUpserted int, err error) {
+func ImportFile(ctx context.Context, pool *pgxpool.Pool, path, billSource, settlementSource string) (eventsInserted int, itemsUpserted int, err error) {
     f, err := os.Open(path)
     if err != nil {
         return 0, 0, fmt.Errorf("open export: %w", err)
@@ -46,6 +46,15 @@ func ImportFile(ctx context.Context, pool *pgxpool.Pool, path, billSource string
                 return eventsInserted, itemsUpserted, fmt.Errorf("line %d: %w", lineN, berr)
             }
             slog.Info("taskproj: bench bill imported", "line", lineN, "events", n, "items", items)
+            continue
+        }
+        if isSettlement(line) {
+            n, _, serr := ImportSettlementBatch(ctx, pool, line, settlementSource)
+            eventsInserted += n
+            if serr != nil {
+                return eventsInserted, itemsUpserted, fmt.Errorf("line %d: %w", lineN, serr)
+            }
+            slog.Info("taskproj: settlements imported", "line", lineN, "events", n)
             continue
         }
         var rec struct {
@@ -100,5 +109,20 @@ func isBenchBill(line []byte) bool {
         return false
     }
     _, ok := probe["model_calls"]
+    return ok
+}
+
+// isSettlement sniffs one line for the harness stage-1b settlement format
+// (harness#279): "request_id" on single records, "settlements" on batches —
+// neither key exists in the native or bench formats.
+func isSettlement(line []byte) bool {
+    var probe map[string]json.RawMessage
+    if err := json.Unmarshal(line, &probe); err != nil {
+        return false
+    }
+    _, ok := probe["request_id"]
+    if !ok {
+        _, ok = probe["settlements"]
+    }
     return ok
 }

@@ -3,8 +3,10 @@ package taskproj
 import (
     "context"
     "errors"
+    "fmt"
     "os"
     "path/filepath"
+    "strconv"
     "testing"
     "time"
 
@@ -169,11 +171,18 @@ func TestCompareCohortsSuppressesIncompleteVerdicts(t *testing.T) {
 func TestWeeklyAggregatesAndRework(t *testing.T) {
     pool := testutil.Fresh(t)
     ctx := context.Background()
-    start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
-    end := start.AddDate(0, 0, 8) // first_seen_at defaults to now(); keep inside window
+    // Window anchored to "now" (first_seen_at defaults to now()): a fixed
+    // date goes stale the next day. ISO week label asserted dynamically.
+    start := time.Now().UTC().Truncate(24 * time.Hour)
+    end := start.AddDate(0, 0, 1)
+    isoYear, isoWeek := start.ISOWeek()
+    wantPeriod := fmt.Sprintf("%d-W%02d", isoYear, isoWeek)
     // W1: 3 attempts (2 distinct), reported, 900 tokens.
     for i, att := range []string{"a1", "a1", "a2"} {
-        e := ev("w1-"+string(rune('0'+i)), "W1", func(e *Event) { e.AttemptID = att })
+        e := ev("w1-"+string(rune('0'+i)), "W1", func(e *Event) {
+            e.AttemptID = att
+            e.EventTime = start.Add(time.Hour)
+        })
         if _, err := UpsertEvents(ctx, pool, "t1", "cowork", []Event{e}); err != nil {
             t.Fatalf("upsert: %v", err)
         }
@@ -185,7 +194,7 @@ func TestWeeklyAggregatesAndRework(t *testing.T) {
     if err != nil {
         t.Fatalf("weekly: %v", err)
     }
-    if w.Period != "2026-W49" || w.SampleCount != 1 || w.AcceptedCount != 1 || w.KnownTokens != 450 {
+    if w.Period != wantPeriod || w.SampleCount != 1 || w.AcceptedCount != 1 || w.KnownTokens != 450 {
         t.Errorf("weekly = %+v", w)
     }
     if w.CoveragePct == nil || *w.CoveragePct != 100 {
@@ -217,7 +226,7 @@ func TestWatermarkRoundtripAndImportFile(t *testing.T) {
     if err := os.WriteFile(path, []byte(body+body), 0o600); err != nil {
         t.Fatalf("write: %v", err)
     }
-    n, items, err := ImportFile(ctx, pool, path, "bench")
+    n, items, err := ImportFile(ctx, pool, path, "bench", "harness")
     if err != nil || n != 1 { // events dedupe on replay, items upsert idempotently
         t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
     }
@@ -239,7 +248,7 @@ func TestImportBenchBillFormat(t *testing.T) {
     if err := os.WriteFile(path, []byte(bill+bill), 0o600); err != nil {
         t.Fatalf("write: %v", err)
     }
-    n, items, err := ImportFile(ctx, pool, path, "bench")
+    n, items, err := ImportFile(ctx, pool, path, "bench", "harness")
     if err != nil || n != 2 || items != 2 {
         t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
     }
@@ -269,5 +278,57 @@ func TestImportBenchBillFormat(t *testing.T) {
     }
     if outcome != "cancelled" || acceptedAt == nil {
         t.Errorf("item mapping: outcome=%q accepted_at=%v", outcome, acceptedAt)
+    }
+}
+
+func TestImportSettlements(t *testing.T) {
+    pool := testutil.Fresh(t)
+    ctx := context.Background()
+    // Shape mirrors harness budget_settlement.settle() records
+    // (stage-1b, harness#279): metrics per stage-0 compute_usage_metrics.
+    i64s := func(v int64) string { return strconv.FormatInt(v, 10) }
+    rec := func(req string, uncached, cached, visible, reasoning int64) string {
+        return `{"tenant":"ts1","work_item_id":"SW1","request_id":"` + req + `","status":"settled","attempt_id":"a1","metrics":{"schema_version":1,"prompt_total":` +
+            i64s(cached+uncached) + `,"prompt_cached":` + i64s(cached) + `,"uncached_input":` + i64s(uncached) +
+            `,"reasoning":` + i64s(reasoning) + `,"visible_output":` + i64s(visible) + `,"effective_compute":` +
+            i64s(uncached+visible+reasoning) + `,"ledger_volume":` + i64s(cached+uncached+visible+reasoning) + `}}`
+    }
+    dir := t.TempDir()
+    path := filepath.Join(dir, "settle.jsonl")
+    lines := rec("r1", 300, 700, 80, 20) + "\n" + // reported: E = 400
+        rec("r2", 0, 0, 0, 0) + "\n" + // no usage report: unknown, never free
+        `{"settlements":[` + rec("r3", 100, 0, 10, 0) + `]}` + "\n" // batch form
+    if err := os.WriteFile(path, []byte(lines), 0o600); err != nil {
+        t.Fatalf("write: %v", err)
+    }
+    n, items, err := ImportFile(ctx, pool, path, "bench", "harness")
+    if err != nil || n != 3 || items != 0 {
+        t.Fatalf("import: n=%d items=%d err=%v", n, items, err)
+    }
+    // Replay of the same batch: identical totals (idempotent upsert).
+    n2, _, err := ImportFile(ctx, pool, path, "bench", "harness")
+    if err != nil || n2 != 0 {
+        t.Fatalf("replay: n=%d err=%v", n2, err)
+    }
+    // Settlements carry no outcomes — the item row arrives via the
+    // outcome-bearing formats; seed it to read the bill.
+    if err := UpsertItem(ctx, pool, Item{TenantID: "ts1", Product: "harness", WorkItemID: "SW1", Outcome: "pending"}); err != nil {
+        t.Fatalf("item: %v", err)
+    }
+    u, err := GetItemUsage(ctx, pool, "ts1", "", "SW1")
+    if err != nil {
+        t.Fatalf("usage: %v", err)
+    }
+    // r1: uncached 300 + (visible 80 + reasoning 20) = 400 known; r3: 110.
+    if u.KnownTokens != 510 || u.ModelCalls != 3 || u.UnknownCalls != 1 {
+        t.Errorf("usage = known=%d calls=%d unknown=%d, want 510/3/1", u.KnownTokens, u.ModelCalls, u.UnknownCalls)
+    }
+    if u.Completeness != "partial" || !u.KnownLowerBound {
+        t.Errorf("completeness=%s lower_bound=%v, want partial/true", u.Completeness, u.KnownLowerBound)
+    }
+    var in *int64
+    if err := pool.QueryRow(ctx,
+        `SELECT input_tokens FROM task_call_events WHERE event_id='r2'`).Scan(&in); err != nil || in != nil {
+        t.Errorf("missing-cost event not NULL: %v %v", in, err)
     }
 }
