@@ -40,6 +40,7 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | `FUSION_OPS_PROBE_TCP` | unset (checks off) | Comma list of `host:port` connect checks — issue #34 |
 | `FUSION_OPS_PROBE_PING` | unset (check off) | ICMP echo target via the `ping` binary (unprivileged; missing binary = skipped) — issue #34 |
 | `FUSION_OPS_PROBE_LOGIN_BASE` | unset (checks off) | Login-chain checks against this base: POST `/api/auth/login` with dummy creds (400/401/403/422/429 = alive; 404/5xx = FAIL) + GET `/auth/api/identity/.well-known/jwks.json` (gateway→identity) — issue #35 |
+| `FUSION_OPS_PROBE_HTTP` | unset (checks off) | Operator-configured HTTP checks, comma-separated `name=path@codes[~keyword]` (keyword `!` prefix inverts; a 3xx code judges the redirect itself) — issue #38 |
 | `FUSION_OPS_PUSH_WATCH` | unset (watch off) | Comma list of `name:timeout` push heartbeats to watch (e.g. `nightly:30m`); stale/missing/down heartbeat FAILs and rides the normal debounce/alert pipeline — issue #35 |
 | `FUSION_OPS_HOST_WATCH` | `0` (off) | `1` = watch the VPS host-metrics row written by the API server: disk (min free GB / max used pct), memory, CPU; thresholds overridable via `FUSION_OPS_HOST_DISK_MIN_GB` (10), `FUSION_OPS_HOST_DISK_MAX_PCT` (85), `FUSION_OPS_HOST_MEM_MAX_PCT` (90), `FUSION_OPS_HOST_CPU_MAX_PCT` (90), `FUSION_OPS_HOST_MAX_AGE` (15m) — issue #35 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | unset (DNS probe skips) | Expected VPS IP for the DNS check |
