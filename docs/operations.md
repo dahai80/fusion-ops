@@ -392,6 +392,36 @@ ICMP ping checks plus HTTP hardening, all env-configured:
   in the `health_probe` payload and the `ops_events.latency_ms` column
   (column pre-existed; no migration).
 
+### Login-chain watching, push heartbeats, host metrics (issue #35, phase 2)
+
+Born from the 2026-12-09 fusion-mlx.cn login outage (stale deployed
+site build — the blackbox probe saw green site paths while login was
+broken; see fusion-site#234):
+
+- `FUSION_OPS_PROBE_LOGIN_BASE` — two checks per round:
+  `login:site` POSTs dummy credentials to `/api/auth/login` (pass =
+  400/401/403/422/429, i.e. the captcha/credential gates answering;
+  FAIL on 404/5xx/network — exactly the outage shape) and
+  `login:identity` GETs `/auth/api/identity/.well-known/jwks.json`
+  (proves gateway portal → identity). Never carries real credentials.
+- `FUSION_OPS_PUSH_TOKENS` (API server) / `FUSION_OPS_PUSH_WATCH`
+  (Mac probe) — uptime-kuma-style push heartbeats: any script or
+  broker device POSTs `?status=up|down&msg=&ping=` to
+  `/api/push/{token}`; rows land as `ops_events` source=`push`
+  `health_probe` payloads (`probe="push:<name>"`), and the probe FAILs
+  a watched name that is missing, stale past its timeout, unparsable,
+  or last-reported-down. Rides the standard 2-round debounce →
+  webhook/ntfy alert path.
+- Host resource thresholds: the VPS API server self-reports disk
+  (statfs), memory (/proc/meminfo) and CPU (/proc/stat delta) into
+  `ops_events` every 5m (source=`ops`, `host_metrics`; disable with
+  `FUSION_OPS_HOST_METRICS=0`, extra paths via
+  `FUSION_OPS_HOST_DISK_PATHS`). The Mac probe with
+  `FUSION_OPS_HOST_WATCH=1` FAILs `host:disk` (free <10 GB or busiest
+  disk >85% used), `host:memory` (>90%), `host:cpu` (>90%, 2-round
+  debounce filters spikes); a missing/stale/unparsable metrics row
+  FAILs all three — a silent reporter is an incident, not a pass.
+
 Mac probe install (one-off):
 ```bash
 mkdir -p ~/.fusion-ops/bin ~/.fusion-ops/logs

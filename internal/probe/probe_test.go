@@ -3,6 +3,7 @@ package probe_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -349,8 +350,7 @@ func TestCheckHTTPSpecKeywordAndCodes(t *testing.T) {
 	}
 }
 
-func TestCheckHTTPSpecInvertKeyword(t *testing.T) {
-	var n int
+func TestCheckHTTPSpecInvertKeyword(t *testing.T) {	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		n++
 		if n == 1 {
@@ -370,5 +370,269 @@ func TestCheckHTTPSpecInvertKeyword(t *testing.T) {
 	r = probe.CheckHTTPSpec(ctx, client, hc)
 	if !r.OK {
 		t.Errorf("invert clean = %+v", r)
+	}
+}
+
+// Issue #35: login-chain monitoring — site login POST gate plus portal
+// identity JWKS fetch; 404/5xx on the login endpoint must FAIL.
+
+func TestLoginChecksHealthyChain(t *testing.T) {
+	var gotMethod, gotBody, gotCT string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/login":
+			b, _ := io.ReadAll(r.Body)
+			gotMethod, gotBody, gotCT = r.Method, string(b), r.Header.Get("Content-Type")
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"detail":"invalid or expired verification code"}`))
+		case "/auth/api/identity/.well-known/jwks.json":
+			w.Write([]byte(`{"keys":[{"kty":"RSA"}]}`))
+		default:
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}))
+	defer srv.Close()
+
+	results := probe.LoginChecks(context.Background(), srv.Client(), probe.Config{LoginBase: srv.URL})
+	if len(results) != 2 {
+		t.Fatalf("expected 2 login checks, got %d", len(results))
+	}
+	if gotMethod != http.MethodPost || gotCT != "application/json" {
+		t.Errorf("login probe must POST JSON: method=%s ct=%s", gotMethod, gotCT)
+	}
+	if !strings.Contains(gotBody, "fusion-ops-probe") {
+		t.Errorf("probe body missing: %q", gotBody)
+	}
+	for _, r := range results {
+		if !r.OK || r.LatencyMS < 0 {
+			t.Errorf("%s = %+v", r.Name, r)
+		}
+	}
+}
+
+func TestLoginChecksFailOnRouteMissingAnd5xx(t *testing.T) {
+	// 404 on the login endpoint = the stale-build outage shape; must FAIL.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/login" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer srv.Close()
+	results := probe.LoginChecks(context.Background(), srv.Client(), probe.Config{LoginBase: srv.URL})
+	if results[0].OK || results[0].Detail != "status 404" {
+		t.Errorf("route-missing login must FAIL: %+v", results[0])
+	}
+	if !results[1].OK {
+		t.Errorf("jwks still healthy: %+v", results[1])
+	}
+
+	srv5xx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/auth/login" {
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"detail":"internal error; see server logs with request_id"}`))
+			return
+		}
+		w.Write([]byte(`{"keys":[]}`))
+	}))
+	defer srv5xx.Close()
+	results = probe.LoginChecks(context.Background(), srv5xx.Client(), probe.Config{LoginBase: srv5xx.URL})
+	if results[0].OK || results[0].Detail != "status 500" {
+		t.Errorf("internal-error login must FAIL: %+v", results[0])
+	}
+}
+
+func TestLoginChecksDisabledWithoutBase(t *testing.T) {
+	got := probe.LoginChecks(context.Background(), http.DefaultClient, probe.Config{})
+	if got != nil {
+		t.Errorf("empty LoginBase must disable login checks, got %+v", got)
+	}
+}
+
+func TestCheckHTTPSpecPostMethod(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Write([]byte("created"))
+	}))
+	defer srv.Close()
+	r := probe.CheckHTTPSpec(context.Background(), srv.Client(), probe.HTTPCheck{
+		URL: srv.URL, Name: "post", Method: http.MethodPost, Body: `{"a":1}`,
+	})
+	if !r.OK {
+		t.Errorf("POST spec = %+v", r)
+	}
+}
+
+// Issue #35: push heartbeat watching — fresh/stale/missing/down/unparsable.
+
+func fakePushStore(rows []probe.Result) probe.Store {
+	return probe.Store{
+		Query: func(_ context.Context, _ string, _ ...any) ([]probe.Result, error) {
+			return rows, nil
+		},
+	}
+}
+
+func TestHeartbeatResultsFreshAndStale(t *testing.T) {
+	fresh := time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339)
+	stale := time.Now().Add(-90 * time.Minute).UTC().Format(time.RFC3339)
+	st := fakePushStore([]probe.Result{
+		{Name: "push:nightly", OK: true, LatencyMS: 120, TS: fresh},
+		{Name: "push:broker", OK: true, LatencyMS: 5, TS: stale},
+	})
+	targets := []probe.PushTarget{{Name: "nightly", Timeout: 30 * time.Minute}, {Name: "broker", Timeout: 30 * time.Minute}}
+	results := probe.HeartbeatResults(context.Background(), st, targets)
+	if len(results) != 2 {
+		t.Fatalf("got %d results", len(results))
+	}
+	byName := map[string]probe.Result{}
+	for _, r := range results {
+		byName[r.Name] = r
+	}
+	if !byName["push:nightly"].OK {
+		t.Errorf("fresh heartbeat = %+v", byName["push:nightly"])
+	}
+	if byName["push:broker"].OK || !strings.Contains(byName["push:broker"].Detail, "stale") {
+		t.Errorf("stale heartbeat must FAIL: %+v", byName["push:broker"])
+	}
+}
+
+func TestHeartbeatResultsMissingDownUnparsable(t *testing.T) {
+	st := fakePushStore([]probe.Result{
+		{Name: "push:down", OK: false, Detail: "heartbeat down: job crashed"},
+		{Name: "push:badts", OK: true, TS: "not-a-time"},
+	})
+	targets := []probe.PushTarget{
+		{Name: "missing", Timeout: time.Hour},
+		{Name: "down", Timeout: time.Hour},
+		{Name: "badts", Timeout: time.Hour},
+	}
+	results := probe.HeartbeatResults(context.Background(), st, targets)
+	byName := map[string]probe.Result{}
+	for _, r := range results {
+		byName[r.Name] = r
+	}
+	if byName["push:missing"].OK || byName["push:missing"].Detail != "no heartbeat received yet" {
+		t.Errorf("missing heartbeat = %+v", byName["push:missing"])
+	}
+	if byName["push:down"].OK || !strings.Contains(byName["push:down"].Detail, "reported down") {
+		t.Errorf("down heartbeat = %+v", byName["push:down"])
+	}
+	if byName["push:badts"].OK || !strings.Contains(byName["push:badts"].Detail, "unparsable") {
+		t.Errorf("unparsable heartbeat = %+v", byName["push:badts"])
+	}
+}
+
+func TestParsePushWatch(t *testing.T) {
+	// Malformed entries fail loudly — the caller logs and disables watching
+	// (Rule: fail visibly, never silently drop a watched heartbeat).
+	if _, err := probe.ParsePushWatch("nightly:30m, backup : 1h, broken"); err == nil {
+		t.Fatal("malformed entry must error, not be skipped")
+	}
+	targets, err := probe.ParsePushWatch("nightly:30m, backup : 1h")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(targets) != 2 {
+		t.Fatalf("got %+v", targets)
+	}
+	if targets[0].Name != "nightly" || targets[0].Timeout != 30*time.Minute {
+		t.Errorf("first = %+v", targets[0])
+	}
+	if targets[1].Name != "backup" || targets[1].Timeout != time.Hour {
+		t.Errorf("second = %+v", targets[1])
+	}
+	if _, err := probe.ParsePushWatch("nightly:notaduration"); err == nil {
+		t.Error("bad duration must error")
+	}
+	if _, err := probe.ParsePushWatch(":30m"); err == nil {
+		t.Error("empty name must error")
+	}
+}
+
+// Issue #35: host resource watching — disk/memory/cpu thresholds against
+// the ops_events host_metrics row; missing/stale/unparsable FAIL all three.
+
+func hostStore(payload string) probe.Store {
+	return probe.Store{
+		QueryStrings: func(_ context.Context, _ string, _ ...any) ([]string, error) {
+			if payload == "" {
+				return nil, nil
+			}
+			return []string{payload}, nil
+		},
+	}
+}
+
+func freshHostPayload(cpu, mem, diskUsedPct, diskFreeGB float64) string {
+	return fmt.Sprintf(`{"cpu_used_pct":%f,"mem_used_pct":%f,"mem_total_gb":16,"disk_min_free_pct":%f,"disk_min_free_gb":%f,"sampled_at":%q,"disks":[]}`,
+		cpu, mem, diskUsedPct, diskFreeGB, time.Now().UTC().Format(time.RFC3339))
+}
+
+func TestHostChecksAllHealthy(t *testing.T) {
+	st := hostStore(freshHostPayload(30, 60, 40, 50))
+	w := probe.HostWatch{DiskMinFreeGB: 10, DiskMaxUsedPct: 85, MemMaxPct: 90, CPUMaxPct: 90, MaxAge: 15 * time.Minute}
+	results := probe.HostChecks(context.Background(), st, w)
+	if len(results) != 3 {
+		t.Fatalf("got %d results", len(results))
+	}
+	for _, r := range results {
+		if !r.OK {
+			t.Errorf("%s must pass: %+v", r.Name, r)
+		}
+	}
+}
+
+func TestHostChecksThresholdBreaches(t *testing.T) {
+	w := probe.HostWatch{DiskMinFreeGB: 10, DiskMaxUsedPct: 85, MemMaxPct: 90, CPUMaxPct: 90, MaxAge: 15 * time.Minute}
+	// Disk free-GB breach wins over ok usage.
+	st := hostStore(freshHostPayload(30, 60, 50, 5))
+	results := probe.HostChecks(context.Background(), st, w)
+	if results[0].OK || !strings.Contains(results[0].Detail, "disk low") {
+		t.Errorf("disk free breach = %+v", results[0])
+	}
+	// Disk usage-pct breach.
+	st = hostStore(freshHostPayload(30, 60, 90, 50))
+	results = probe.HostChecks(context.Background(), st, w)
+	if results[0].OK || !strings.Contains(results[0].Detail, "disk full") {
+		t.Errorf("disk pct breach = %+v", results[0])
+	}
+	// Memory breach.
+	st = hostStore(freshHostPayload(30, 95, 40, 50))
+	results = probe.HostChecks(context.Background(), st, w)
+	if results[1].OK || !strings.Contains(results[1].Detail, "memory high") {
+		t.Errorf("mem breach = %+v", results[1])
+	}
+	// CPU breach.
+	st = hostStore(freshHostPayload(95, 60, 40, 50))
+	results = probe.HostChecks(context.Background(), st, w)
+	if results[2].OK || !strings.Contains(results[2].Detail, "cpu high") {
+		t.Errorf("cpu breach = %+v", results[2])
+	}
+}
+
+func TestHostChecksMissingStaleUnparsable(t *testing.T) {
+	w := probe.HostWatch{DiskMinFreeGB: 10, DiskMaxUsedPct: 85, MemMaxPct: 90, CPUMaxPct: 90, MaxAge: 15 * time.Minute}
+	for _, c := range []struct {
+		payload string
+		want    string
+	}{
+		{"", "no host metrics reported yet"},
+		{`{"cpu_used_pct":1,"mem_used_pct":1,"disk_min_free_pct":1,"disk_min_free_gb":1,"sampled_at":"not-a-time"}`, "timestamp unparsable"},
+		{`{"cpu_used_pct":1,"mem_used_pct":1,"disk_min_free_pct":1,"disk_min_free_gb":1,"sampled_at":"2000-01-01T00:00:00Z"}`, "stale"},
+	} {
+		results := probe.HostChecks(context.Background(), hostStore(c.payload), w)
+		if len(results) != 3 {
+			t.Fatalf("%q: got %d results", c.want, len(results))
+		}
+		for _, r := range results {
+			if r.OK || !strings.Contains(r.Detail, c.want) {
+				t.Errorf("%q: %s = %+v", c.want, r.Name, r)
+			}
+		}
 	}
 }

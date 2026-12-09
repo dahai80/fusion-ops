@@ -157,6 +157,12 @@ func seedState(ctx context.Context, st probe.Store) {
 func runRound(cfg probe.Config, client *http.Client, st probe.Store) {
 	ctx := context.Background()
 	results, counted := probe.RunRound(cfg, client)
+	if len(cfg.PushTargets) > 0 {
+		results = append(results, probe.HeartbeatResults(ctx, st, cfg.PushTargets)...)
+	}
+	if cfg.Host != nil {
+		results = append(results, probe.HostChecks(ctx, st, *cfg.Host)...)
+	}
 	for _, r := range results {
 		slog.Info("probe result", "probe", r.Name, "ok", r.OK, "latency_ms", r.LatencyMS, "detail", r.Detail)
 	}
