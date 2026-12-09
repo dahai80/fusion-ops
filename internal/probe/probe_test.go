@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -263,4 +265,110 @@ func TestDeliverAlertPushAuthHeader(t *testing.T) {
 
 func hostPortOf(raw string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(raw, "https://"), "http://")
+}
+
+// Issue #34: probe breadth — TCP connect, ICMP ping, HTTP keyword and
+// accepted-status-code hardening.
+
+func TestProbeCheckTCP(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	r := probe.CheckTCP(context.Background(), ln.Addr().String(), "tcp:test")
+	if !r.OK || r.Detail != "connected" || r.LatencyMS < 0 {
+		t.Errorf("open port = %+v", r)
+	}
+	// Closed port: kernel-assigned ephemeral range, connection refused.
+	r = probe.CheckTCP(context.Background(), "127.0.0.1:1", "tcp:dead")
+	if r.OK || r.Detail == "" {
+		t.Errorf("closed port = %+v", r)
+	}
+}
+
+func TestCheckPingLocalhost(t *testing.T) {
+	if _, err := exec.LookPath("ping"); err != nil {
+		t.Skip("no ping binary")
+	}
+	r := probe.CheckPing(context.Background(), "127.0.0.1", "ping:test")
+	if !r.OK {
+		t.Errorf("localhost ping = %+v", r)
+	}
+	if r.LatencyMS < 0 {
+		t.Errorf("latency unset: %+v", r)
+	}
+}
+
+func TestCheckHTTPSpecKeywordAndCodes(t *testing.T) {
+	var hit int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		hit++
+		switch hit {
+		case 1:
+			w.Write([]byte("welcome to fusion status page"))
+		case 2:
+			w.Write([]byte("maintenance in progress"))
+		default:
+			w.WriteHeader(http.StatusTeapot)
+			w.Write([]byte("brewing"))
+		}
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	ctx := context.Background()
+
+	// Keyword present: pass.
+	r := probe.CheckHTTPSpec(ctx, client, probe.HTTPCheck{URL: srv.URL, Name: "kw1", Keyword: "fusion"})
+	if !r.OK || r.LatencyMS < 0 {
+		t.Errorf("keyword present = %+v", r)
+	}
+	// Keyword absent: FAIL with detail.
+	r = probe.CheckHTTPSpec(ctx, client, probe.HTTPCheck{URL: srv.URL, Name: "kw2", Keyword: "fusion"})
+	if r.OK || r.Detail != `keyword "fusion" missing from body` {
+		t.Errorf("keyword absent = %+v", r)
+	}
+	// 418 outside default 2xx: FAIL on status.
+	r = probe.CheckHTTPSpec(ctx, client, probe.HTTPCheck{URL: srv.URL, Name: "kw3"})
+	if r.OK || r.Detail != "status 418" {
+		t.Errorf("default codes = %+v", r)
+	}
+	// Accepted code list includes 418: body non-empty, no keyword rule -> pass.
+	r = probe.CheckHTTPSpec(ctx, client, probe.HTTPCheck{URL: srv.URL, Name: "kw4", AcceptedCodes: []int{418}})
+	if !r.OK {
+		t.Errorf("accepted list = %+v", r)
+	}
+}
+
+func TestCheckHTTPSpecInvertKeyword(t *testing.T) {
+	var n int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		n++
+		if n == 1 {
+			w.Write([]byte("error: outage"))
+		} else {
+			w.Write([]byte("all systems normal"))
+		}
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	ctx := context.Background()
+	hc := probe.HTTPCheck{URL: srv.URL, Name: "inv", Keyword: "error", InvertKeyword: true}
+	r := probe.CheckHTTPSpec(ctx, client, hc)
+	if r.OK || r.Detail != `keyword "error" found in body` {
+		t.Errorf("invert hit = %+v", r)
+	}
+	r = probe.CheckHTTPSpec(ctx, client, hc)
+	if !r.OK {
+		t.Errorf("invert clean = %+v", r)
+	}
 }

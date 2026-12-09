@@ -5,10 +5,13 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -34,6 +37,10 @@ type Config struct {
 	AlertWebhook   string   // optional POST target for alert payloads (ingest contract)
 	AlertPushURL   string   // optional direct push target (e.g. dedicated ntfy topic); plain-text body + X-Title
 	AlertPushToken string   // optional bearer token for the push target (self-hosted ntfy deny-all auth)
+	TCPTargets     []string // extra host:port connect checks (issue #34)
+	PingHost       string   // ICMP echo target via the ping binary (issue #34)
+	Keyword        string   // site HTTP checks must find this substring in the body (issue #34)
+	KeywordInvert  bool     // invert: FAIL when the body contains the keyword
 	Resolver       func(ctx context.Context, host string) ([]string, error)
 }
 
@@ -108,10 +115,21 @@ func RunRound(cfg Config, client *http.Client) (results []Result, counted bool) 
 	host := hostOf(cfg.SiteBase)
 	results = []Result{}
 	for _, p := range cfg.paths() {
-		results = append(results, CheckHTTP(ctx, client, cfg.SiteBase+p, "site:"+p))
+		results = append(results, CheckHTTPSpec(ctx, client, HTTPCheck{
+			URL:           cfg.SiteBase + p,
+			Name:          "site:" + p,
+			Keyword:       cfg.Keyword,
+			InvertKeyword: cfg.KeywordInvert,
+		}))
 	}
 	results = append(results, tlsResult(ctx, host))
 	results = append(results, CheckDNS(ctx, cfg, host))
+	for _, t := range cfg.TCPTargets {
+		results = append(results, CheckTCP(ctx, t, "tcp:"+t))
+	}
+	if cfg.PingHost != "" {
+		results = append(results, CheckPing(ctx, cfg.PingHost, "ping:"+cfg.PingHost))
+	}
 
 	if !proberAlive(ctx, cfg) {
 		for i := range results {
@@ -132,11 +150,27 @@ func proberAlive(ctx context.Context, cfg Config) bool {
 	return err == nil
 }
 
-// CheckHTTP: pass requires 2xx and non-empty body.
+// HTTPCheck is one HTTP probe spec (issue #34): pass requires an accepted
+// status code (default 2xx), a non-empty body, and the keyword rule —
+// body must contain Keyword, or must NOT contain it when InvertKeyword.
+type HTTPCheck struct {
+	URL           string
+	Name          string
+	Keyword       string
+	InvertKeyword bool
+	AcceptedCodes []int // nil = default 2xx range
+}
+
+// CheckHTTP keeps the original signature: pass requires 2xx and non-empty body.
 func CheckHTTP(ctx context.Context, client *http.Client, url, name string) Result {
-	r := Result{Name: name, TS: now()}
+	return CheckHTTPSpec(ctx, client, HTTPCheck{URL: url, Name: name})
+}
+
+// CheckHTTPSpec runs one HTTP probe with keyword/status-code hardening.
+func CheckHTTPSpec(ctx context.Context, client *http.Client, hc HTTPCheck) Result {
+	r := Result{Name: hc.Name, TS: now()}
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hc.URL, nil)
 	if err != nil {
 		r.Detail = err.Error()
 		return r
@@ -148,18 +182,86 @@ func CheckHTTP(ctx context.Context, client *http.Client, url, name string) Resul
 		return r
 	}
 	defer resp.Body.Close()
-	buf := make([]byte, 1)
-	n, _ := resp.Body.Read(buf)
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	statusOK := len(hc.AcceptedCodes) == 0 && resp.StatusCode >= 200 && resp.StatusCode <= 299
+	for _, c := range hc.AcceptedCodes {
+		if resp.StatusCode == c {
+			statusOK = true
+		}
+	}
+	if !statusOK {
 		r.Detail = fmt.Sprintf("status %d", resp.StatusCode)
 		return r
 	}
-	if n == 0 {
+	if len(body) == 0 {
 		r.Detail = "empty body"
 		return r
 	}
+	if hc.Keyword != "" {
+		has := strings.Contains(string(body), hc.Keyword)
+		if has == hc.InvertKeyword {
+			if hc.InvertKeyword {
+				r.Detail = fmt.Sprintf("keyword %q found in body", hc.Keyword)
+			} else {
+				r.Detail = fmt.Sprintf("keyword %q missing from body", hc.Keyword)
+			}
+			return r
+		}
+	}
 	r.OK = true
-	r.Detail = fmt.Sprintf("status %d", resp.StatusCode)
+	r.Detail = fmt.Sprintf("status %d, %d bytes", resp.StatusCode, len(body))
+	return r
+}
+
+// CheckTCP opens one TCP connection; pass = dial succeeded within the
+// request timeout. Latency is the connect time (issue #34).
+func CheckTCP(ctx context.Context, addr, name string) Result {
+	r := Result{Name: name, TS: now()}
+	start := time.Now()
+	d := net.Dialer{Timeout: requestTimeout}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	r.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		r.Detail = err.Error()
+		return r
+	}
+	conn.Close()
+	r.OK = true
+	r.Detail = "connected"
+	return r
+}
+
+// pingRTTRe extracts the RTT from ping output; iputils and the macOS
+// binary both print `time=NN.N ms` on a successful reply.
+var pingRTTRe = regexp.MustCompile(`time[=<]([\d.]+)\s*ms`)
+
+// CheckPing runs one ICMP echo via the platform ping binary (unprivileged,
+// no raw sockets; issue #34). Pass = binary exited 0 (a reply arrived).
+// Missing binary = skipped result recorded OK, mirroring the DNS skip.
+func CheckPing(ctx context.Context, host, name string) Result {
+	r := Result{Name: name, TS: now()}
+	bin, err := exec.LookPath("ping")
+	if err != nil {
+		r.OK = true
+		r.Detail = "ping binary not found, skipped"
+		return r
+	}
+	cctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	start := time.Now()
+	out, err := exec.CommandContext(cctx, bin, "-c", "1", host).CombinedOutput()
+	r.LatencyMS = time.Since(start).Milliseconds()
+	if err != nil {
+		r.Detail = fmt.Sprintf("ping failed: %v", err)
+		return r
+	}
+	if m := pingRTTRe.FindSubmatch(out); m != nil {
+		r.OK = true
+		r.Detail = "rtt " + string(m[1]) + " ms"
+		return r
+	}
+	r.OK = true
+	r.Detail = "reply received, rtt not parsed"
 	return r
 }
 
@@ -480,5 +582,11 @@ func LoadConfig() Config {
 	if p := os.Getenv("FUSION_OPS_PROBE_PATHS"); p != "" {
 		cfg.Paths = strings.Split(p, ",")
 	}
+	if t := os.Getenv("FUSION_OPS_PROBE_TCP"); t != "" {
+		cfg.TCPTargets = strings.Split(t, ",")
+	}
+	cfg.PingHost = os.Getenv("FUSION_OPS_PROBE_PING")
+	cfg.Keyword = os.Getenv("FUSION_OPS_PROBE_KEYWORD")
+	cfg.KeywordInvert = os.Getenv("FUSION_OPS_PROBE_KEYWORD_INVERT") == "1"
 	return cfg
 }

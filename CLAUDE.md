@@ -29,7 +29,7 @@ go run ./cmd/fusion-ops-probe -once   # single health-probe round
 - `internal/desensitize` — regex-only PII scrub (v1, flywheel §3). All API output passes it; raw PII never persisted into `mined_issues`.
 - `internal/api` — stdlib net/http, localhost bind only; front traffic goes through fusion-gateway.
 - `internal/testutil` — `Fresh(t)` recreates the per-package test DB + applies migrations.
-- `internal/probe` — blackbox site-health probe (issue #4): HTTP paths (2xx + non-empty body), TLS expiry (FAIL <14d), DNS vs expected IP. Debounce: FAIL only after 2 consecutive rounds; recovery notice after alerted episode; prober-down sentinel (control-domain lookup) skips verdicts. `cmd/fusion-ops-probe -once` is stateless — verdict state seeds from ops_events history (`LoadLastResults` + `LoadActiveAlerts`) so supervisor one-shot runs continue episodes.
+- `internal/probe` — blackbox site-health probe (issue #4/#34): HTTP paths (accepted status codes + keyword rule incl. inverted), TLS expiry (FAIL <14d), DNS vs expected IP, TCP connect (`FUSION_OPS_PROBE_TCP`), ICMP ping via ping binary (`FUSION_OPS_PROBE_PING`); latency recorded per check. Debounce: FAIL only after 2 consecutive rounds; recovery notice after alerted episode; prober-down sentinel (control-domain lookup) skips verdicts. `cmd/fusion-ops-probe -once` is stateless — verdict state seeds from ops_events history (`LoadLastResults` + `LoadActiveAlerts`) so supervisor one-shot runs continue episodes.
 - `cmd/fusion-ops-probe` — probe daemon (5m) / one-shot; alert payloads = 2 consecutive failing results; optional `FUSION_OPS_ALERT_WEBHOOK` POSTs to the supervisor channel.
 
 ## Environment facts (verified 2026-11-19)

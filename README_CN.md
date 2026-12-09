@@ -27,7 +27,10 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | 环境变量 | 默认值 | 含义 |
 |---|---|---|
 | `FUSION_OPS_PROBE_SITE` | `https://fusion-mlx.cn` | 探测目标基址 |
-| `FUSION_OPS_PROBE_PATHS` | `/,/auth/` | HTTP 路径（2xx + 非空 body = 通过） |
+| `FUSION_OPS_PROBE_PATHS` | `/,/auth/` | HTTP 路径（状态码白名单 + 非空 body = 通过） |
+| `FUSION_OPS_PROBE_KEYWORD` | 未设置（规则关闭） | body 必须包含该子串；`FUSION_OPS_PROBE_KEYWORD_INVERT=1` 反转（必须不包含）— issue #34 |
+| `FUSION_OPS_PROBE_TCP` | 未设置（检查关闭） | 逗号分隔的 `host:port` 连接检查 — issue #34 |
+| `FUSION_OPS_PROBE_PING` | 未设置（检查关闭） | 经 `ping` 二进制的 ICMP 回声目标（非特权；无 ping 二进制则跳过）— issue #34 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | 未设置（跳过 DNS 探测） | DNS 检查用的期望 VPS IP |
 | `FUSION_OPS_PROBE_INTERVAL` | `5m` | 守护进程节奏 |
 | `FUSION_OPS_ALERT_WEBHOOK` | 未设置（仅记日志） | 告警 payload 的 POST 目标（ingest 契约 body；生产：fusion-sv `:9100/api/v1/alerts/ingest`） |
