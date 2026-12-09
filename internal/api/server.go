@@ -24,6 +24,7 @@ type Server struct {
 	// unavailable; handlers answer 503 rather than pretending.
 	evalReportsDir      string
 	episodeManifestsDir string
+	pushTokens          map[string]string
 }
 
 func NewServer(pool *pgxpool.Pool) *Server {
@@ -31,6 +32,7 @@ func NewServer(pool *pgxpool.Pool) *Server {
 		pool:                pool,
 		evalReportsDir:      os.Getenv("FUSION_OPS_EVAL_REPORTS_DIR"),
 		episodeManifestsDir: os.Getenv("FUSION_OPS_EPISODE_MANIFESTS_DIR"),
+		pushTokens:          ParsePushTokens(os.Getenv("FUSION_OPS_PUSH_TOKENS")),
 	}
 }
 
@@ -57,6 +59,8 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /api/eval-reports/{name}", s.handleEvalReport)
 	mux.HandleFunc("GET /api/episode-manifests", s.handleEpisodeManifests)
 	mux.HandleFunc("GET /api/episode-manifests/{name}", s.handleEpisodeManifest)
+	mux.HandleFunc("POST /api/push/{token}", s.handlePush)
+	mux.HandleFunc("GET /api/push/{token}", s.handlePush)
 	return mux
 }
 

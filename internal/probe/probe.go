@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -30,18 +31,29 @@ const (
 
 // Config carries the probe targets. Zero-value fields fall back to defaults.
 type Config struct {
-	SiteBase       string   // e.g. https://fusion-mlx.cn
-	Paths          []string // HTTP paths to probe (default "/", "/auth/")
-	ExpectedIP     string   // DNS must resolve to this VPS IP; empty = DNS probe skips
-	ControlHost    string   // prober connectivity sentinel (default cloudflare.com)
-	AlertWebhook   string   // optional POST target for alert payloads (ingest contract)
-	AlertPushURL   string   // optional direct push target (e.g. dedicated ntfy topic); plain-text body + X-Title
-	AlertPushToken string   // optional bearer token for the push target (self-hosted ntfy deny-all auth)
-	TCPTargets     []string // extra host:port connect checks (issue #34)
-	PingHost       string   // ICMP echo target via the ping binary (issue #34)
-	Keyword        string   // site HTTP checks must find this substring in the body (issue #34)
-	KeywordInvert  bool     // invert: FAIL when the body contains the keyword
+	SiteBase       string       // e.g. https://fusion-mlx.cn
+	Paths          []string     // HTTP paths to probe (default "/", "/auth/")
+	ExpectedIP     string       // DNS must resolve to this VPS IP; empty = DNS probe skips
+	ControlHost    string       // prober connectivity sentinel (default cloudflare.com)
+	AlertWebhook   string       // optional POST target for alert payloads (ingest contract)
+	AlertPushURL   string       // optional direct push target (e.g. dedicated ntfy topic); plain-text body + X-Title
+	AlertPushToken string       // optional bearer token for the push target (self-hosted ntfy deny-all auth)
+	TCPTargets     []string     // extra host:port connect checks (issue #34)
+	PingHost       string       // ICMP echo target via the ping binary (issue #34)
+	Keyword        string       // site HTTP checks must find this substring in the body (issue #34)
+	KeywordInvert  bool         // invert: FAIL when the body contains the keyword
+	LoginBase      string       // login-chain base URL; empty = login probes disabled (issue #35)
+	PushTargets    []PushTarget // watched push heartbeats (issue #35)
+	Host           *HostWatch   // host resource thresholds; nil = host checks disabled (issue #35)
 	Resolver       func(ctx context.Context, host string) ([]string, error)
+}
+
+// PushTarget is one watched push heartbeat: the API-side name
+// ("push:<name>" in ops_events payloads) and the staleness timeout
+// (issue #35).
+type PushTarget struct {
+	Name    string
+	Timeout time.Duration
 }
 
 type Result struct {
@@ -130,6 +142,7 @@ func RunRound(cfg Config, client *http.Client) (results []Result, counted bool) 
 	if cfg.PingHost != "" {
 		results = append(results, CheckPing(ctx, cfg.PingHost, "ping:"+cfg.PingHost))
 	}
+	results = append(results, LoginChecks(ctx, client, cfg)...)
 
 	if !proberAlive(ctx, cfg) {
 		for i := range results {
@@ -156,6 +169,8 @@ func proberAlive(ctx context.Context, cfg Config) bool {
 type HTTPCheck struct {
 	URL           string
 	Name          string
+	Method        string // default GET
+	Body          string // when set, sent with Content-Type application/json
 	Keyword       string
 	InvertKeyword bool
 	AcceptedCodes []int // nil = default 2xx range
@@ -170,10 +185,21 @@ func CheckHTTP(ctx context.Context, client *http.Client, url, name string) Resul
 func CheckHTTPSpec(ctx context.Context, client *http.Client, hc HTTPCheck) Result {
 	r := Result{Name: hc.Name, TS: now()}
 	start := time.Now()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, hc.URL, nil)
+	method := hc.Method
+	if method == "" {
+		method = http.MethodGet
+	}
+	var bodyReader io.Reader
+	if hc.Body != "" {
+		bodyReader = strings.NewReader(hc.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, hc.URL, bodyReader)
 	if err != nil {
 		r.Detail = err.Error()
 		return r
+	}
+	if hc.Body != "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := client.Do(req)
 	r.LatencyMS = time.Since(start).Milliseconds()
@@ -211,6 +237,43 @@ func CheckHTTPSpec(ctx context.Context, client *http.Client, hc HTTPCheck) Resul
 	r.OK = true
 	r.Detail = fmt.Sprintf("status %d, %d bytes", resp.StatusCode, len(body))
 	return r
+}
+
+// loginAcceptedCodes are the statuses that prove the site login endpoint is
+// alive and gating correctly: captcha rejection (400), bad credentials
+// (401), forbidden/locked (403), malformed body (422), rate limited (429).
+// A 404 (route missing, e.g. stale deployed build) or 5xx (upstream internal
+// error) fails — that is exactly the December 2025 fusion-mlx.cn login
+// outage shape (issue #35).
+var loginAcceptedCodes = []int{400, 401, 403, 422, 429}
+
+// loginProbeBody is a deliberately invalid credential pair: the probe must
+// never carry real credentials, and every accepted status above fires before
+// or without touching the credential store.
+const loginProbeBody = `{"username":"fusion-ops-probe","password":"probe"}`
+
+// LoginChecks monitors the public login chain (issue #35): the site login
+// endpoint (nginx -> site backend -> captcha gate) and the identity JWKS
+// fetch through the auth portal (gateway -> identity). Empty LoginBase
+// disables both.
+func LoginChecks(ctx context.Context, client *http.Client, cfg Config) []Result {
+	if cfg.LoginBase == "" {
+		return nil
+	}
+	return []Result{
+		CheckHTTPSpec(ctx, client, HTTPCheck{
+			URL:           cfg.LoginBase + "/api/auth/login",
+			Name:          "login:site",
+			Method:        http.MethodPost,
+			Body:          loginProbeBody,
+			AcceptedCodes: loginAcceptedCodes,
+		}),
+		CheckHTTPSpec(ctx, client, HTTPCheck{
+			URL:     cfg.LoginBase + "/auth/api/identity/.well-known/jwks.json",
+			Name:    "login:identity",
+			Keyword: "keys",
+		}),
+	}
 }
 
 // CheckTCP opens one TCP connection; pass = dial succeeded within the
@@ -588,5 +651,250 @@ func LoadConfig() Config {
 	cfg.PingHost = os.Getenv("FUSION_OPS_PROBE_PING")
 	cfg.Keyword = os.Getenv("FUSION_OPS_PROBE_KEYWORD")
 	cfg.KeywordInvert = os.Getenv("FUSION_OPS_PROBE_KEYWORD_INVERT") == "1"
+	cfg.LoginBase = os.Getenv("FUSION_OPS_PROBE_LOGIN_BASE")
+	if w := os.Getenv("FUSION_OPS_PUSH_WATCH"); w != "" {
+		targets, err := ParsePushWatch(w)
+		if err != nil {
+			slog.Warn("invalid FUSION_OPS_PUSH_WATCH, push watching disabled", "error", err)
+		} else {
+			cfg.PushTargets = targets
+		}
+	}
+	if os.Getenv("FUSION_OPS_HOST_WATCH") == "1" {
+		hw := HostWatch{
+			DiskMinFreeGB:  10,
+			DiskMaxUsedPct: 85,
+			MemMaxPct:      90,
+			CPUMaxPct:      90,
+			MaxAge:         15 * time.Minute,
+		}
+		if v := os.Getenv("FUSION_OPS_HOST_DISK_MIN_GB"); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+				hw.DiskMinFreeGB = f
+			}
+		}
+		if v := os.Getenv("FUSION_OPS_HOST_DISK_MAX_PCT"); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 100 {
+				hw.DiskMaxUsedPct = f
+			}
+		}
+		if v := os.Getenv("FUSION_OPS_HOST_MEM_MAX_PCT"); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 100 {
+				hw.MemMaxPct = f
+			}
+		}
+		if v := os.Getenv("FUSION_OPS_HOST_CPU_MAX_PCT"); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 && f < 100 {
+				hw.CPUMaxPct = f
+			}
+		}
+		if v := os.Getenv("FUSION_OPS_HOST_MAX_AGE"); v != "" {
+			if d, err := time.ParseDuration(v); err == nil && d > 0 {
+				hw.MaxAge = d
+			}
+		}
+		cfg.Host = &hw
+	}
 	return cfg
+}
+
+// LoadLastPush returns each watched push name's most recent push
+// heartbeat (source='push', issue #35). Names are operator-configured.
+func (s Store) LoadLastPush(ctx context.Context, names []string) ([]Result, error) {
+	if s.Query == nil || len(names) == 0 {
+		return nil, nil
+	}
+	return s.Query(ctx, `
+		SELECT DISTINCT ON (payload->>'probe')
+		       payload->>'probe' AS name,
+		       (payload->>'ok')::boolean AS ok,
+		       COALESCE((payload->>'latency_ms')::bigint, 0) AS latency_ms,
+		       COALESCE(payload->>'detail', '') AS detail,
+		       COALESCE(payload->>'ts', '') AS ts
+		FROM ops_events
+		WHERE event_type = 'health_probe'
+		  AND source = 'push'
+		  AND payload->>'probe' = ANY($1)
+		ORDER BY payload->>'probe', id DESC`, names)
+}
+
+// HeartbeatResults turns watched push heartbeats into probe results
+// (issue #35): fresh up heartbeat → OK; stale (no event, too old, or
+// unparsable timestamp) or last-reported-down → FAIL. These ride the
+// same debounce/alert pipeline as network checks — 2 consecutive stale
+// rounds fire the alert.
+func HeartbeatResults(ctx context.Context, st Store, targets []PushTarget) []Result {
+	names := make([]string, 0, len(targets))
+	for _, t := range targets {
+		names = append(names, "push:"+t.Name)
+	}
+	last, err := st.LoadLastPush(ctx, names)
+	if err != nil {
+		slog.Error("heartbeat check query failed", "error", err)
+		return nil
+	}
+	byName := map[string]Result{}
+	for _, r := range last {
+		byName[r.Name] = r
+	}
+	results := make([]Result, 0, len(targets))
+	for _, t := range targets {
+		name := "push:" + t.Name
+		r := Result{Name: name, TS: now()}
+		lr, seen := byName[name]
+		if !seen {
+			r.Detail = "no heartbeat received yet"
+			results = append(results, r)
+			continue
+		}
+		r.LatencyMS = lr.LatencyMS
+		if !lr.OK {
+			r.Detail = "last heartbeat reported down: " + lr.Detail
+			results = append(results, r)
+			continue
+		}
+		ts, perr := time.Parse(time.RFC3339, lr.TS)
+		if perr != nil {
+			r.Detail = "heartbeat timestamp unparsable: " + lr.TS
+			results = append(results, r)
+			continue
+		}
+		age := time.Since(ts)
+		if age > t.Timeout {
+			r.Detail = fmt.Sprintf("stale: last heartbeat %s ago (timeout %s)", age.Truncate(time.Second), t.Timeout)
+			results = append(results, r)
+			continue
+		}
+		r.OK = true
+		r.Detail = fmt.Sprintf("heartbeat fresh, %s old", age.Truncate(time.Second))
+		results = append(results, r)
+	}
+	return results
+}
+
+// ParsePushWatch parses the FUSION_OPS_PUSH_WATCH value: name:timeout
+// pairs, e.g. "nightly-job:2h,device-1:30m" (issue #35).
+func ParsePushWatch(s string) ([]PushTarget, error) {
+	targets := []PushTarget{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		i := strings.LastIndexByte(part, ':')
+		if i <= 0 {
+			return nil, fmt.Errorf("push watch %q: expected name:timeout", part)
+		}
+		d, err := time.ParseDuration(strings.TrimSpace(part[i+1:]))
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("push watch %q: invalid timeout", part)
+		}
+		targets = append(targets, PushTarget{Name: strings.TrimSpace(part[:i]), Timeout: d})
+	}
+	return targets, nil
+}
+
+// HostWatch carries the alert thresholds for the host-metrics checks
+// (issue #35). Zero values fall back to the defaults in hostWatchDefaults.
+type HostWatch struct {
+	DiskMinFreeGB  float64       // alert when the busiest disk has less free space
+	DiskMaxUsedPct float64       // alert when the busiest disk is fuller than this
+	MemMaxPct      float64       // alert when memory usage exceeds this
+	CPUMaxPct      float64       // alert when CPU usage exceeds this
+	MaxAge         time.Duration // rows older than this mean the reporter is down
+}
+
+// hostMetrics is the ops_events payload written by the API server's
+// hostmetrics loop (internal/hostmetrics).
+type hostMetrics struct {
+	CPUUsedPct   float64          `json:"cpu_used_pct"`
+	MemUsedPct   float64          `json:"mem_used_pct"`
+	MemTotalGB   float64          `json:"mem_total_gb"`
+	DiskMinFreeP float64          `json:"disk_min_free_pct"`
+	DiskMinFreeG float64          `json:"disk_min_free_gb"`
+	SampledAt    string           `json:"sampled_at"`
+	Disks        []map[string]any `json:"disks"`
+}
+
+// LoadLastHost returns the newest host_metrics payload (source='ops',
+// event_type='host_metrics') or nil when none exists yet.
+func (s Store) LoadLastHost(ctx context.Context) (*hostMetrics, error) {
+	rows, err := s.queryStrings(ctx, `
+		SELECT payload FROM ops_events
+		WHERE event_type = 'host_metrics' AND source = 'ops'
+		ORDER BY id DESC LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var m hostMetrics
+	if err := json.Unmarshal([]byte(rows[0]), &m); err != nil {
+		return nil, fmt.Errorf("host metrics payload unparsable: %w", err)
+	}
+	return &m, nil
+}
+
+// HostChecks turns the latest host-metrics row into probe results
+// (issue #35): one row feeds host:disk / host:memory / host:cpu. Missing,
+// stale, or unparsable rows FAIL all three — a silent reporter is an
+// incident, not a pass.
+func HostChecks(ctx context.Context, st Store, w HostWatch) []Result {
+	m, err := st.LoadLastHost(ctx)
+	if err != nil {
+		slog.Error("host metrics load failed", "error", err)
+		return nil
+	}
+	names := []string{"host:disk", "host:memory", "host:cpu"}
+	results := make([]Result, 0, len(names))
+	failAll := func(detail string) []Result {
+		for _, n := range names {
+			results = append(results, Result{Name: n, TS: now(), Detail: detail})
+		}
+		return results
+	}
+	if m == nil {
+		return failAll("no host metrics reported yet")
+	}
+	ts, perr := time.Parse(time.RFC3339, m.SampledAt)
+	if perr != nil {
+		return failAll("host metrics timestamp unparsable: " + m.SampledAt)
+	}
+	age := time.Since(ts)
+	if age > w.MaxAge {
+		return failAll(fmt.Sprintf("host metrics stale: last sample %s ago (max %s)", age.Truncate(time.Second), w.MaxAge))
+	}
+	ageStr := fmt.Sprintf("sample %s old", age.Truncate(time.Second))
+
+	r := Result{Name: "host:disk", TS: now()}
+	switch {
+	case m.DiskMinFreeG < w.DiskMinFreeGB:
+		r.Detail = fmt.Sprintf("disk low: %.1f GB free (< %.0f GB), %s", m.DiskMinFreeG, w.DiskMinFreeGB, ageStr)
+	case m.DiskMinFreeP > w.DiskMaxUsedPct:
+		r.Detail = fmt.Sprintf("disk full: %.1f%% used (> %.0f%%), %s", m.DiskMinFreeP, w.DiskMaxUsedPct, ageStr)
+	default:
+		r.OK = true
+		r.Detail = fmt.Sprintf("disk ok: %.1f GB free, %.1f%% busiest, %s", m.DiskMinFreeG, m.DiskMinFreeP, ageStr)
+	}
+	results = append(results, r)
+
+	r = Result{Name: "host:memory", TS: now()}
+	if m.MemUsedPct > w.MemMaxPct {
+		r.Detail = fmt.Sprintf("memory high: %.1f%% used (> %.0f%% of %.1f GB), %s", m.MemUsedPct, w.MemMaxPct, m.MemTotalGB, ageStr)
+	} else {
+		r.OK = true
+		r.Detail = fmt.Sprintf("memory ok: %.1f%% used of %.1f GB, %s", m.MemUsedPct, m.MemTotalGB, ageStr)
+	}
+	results = append(results, r)
+
+	r = Result{Name: "host:cpu", TS: now()}
+	if m.CPUUsedPct > w.CPUMaxPct {
+		r.Detail = fmt.Sprintf("cpu high: %.1f%% used (> %.0f%%), %s", m.CPUUsedPct, w.CPUMaxPct, ageStr)
+	} else {
+		r.OK = true
+		r.Detail = fmt.Sprintf("cpu ok: %.1f%% used, %s", m.CPUUsedPct, ageStr)
+	}
+	results = append(results, r)
+	return results
 }

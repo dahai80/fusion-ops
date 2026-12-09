@@ -6,11 +6,13 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/dahai80/fusion-ops/internal/api"
 	"github.com/dahai80/fusion-ops/internal/cluster"
+	"github.com/dahai80/fusion-ops/internal/hostmetrics"
 	"github.com/dahai80/fusion-ops/internal/shellreg"
 	"github.com/dahai80/fusion-ops/internal/store"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -92,6 +94,15 @@ func main() {
 	// and heartbeat it so the module never greys out of the shell menu.
 	// Env-gated: FUSION_OPS_SHELL_ADMIN_KEY enables it.
 	go shellreg.Loop(ctx, shellreg.FromEnv())
+
+	// Host resource self-report (issue #35): sample disk/memory/CPU into
+	// ops_events so the Mac probe can alert on thresholds. Disable with
+	// FUSION_OPS_HOST_METRICS=0; extra paths via FUSION_OPS_HOST_DISK_PATHS.
+	metricsPaths := []string{"/"}
+	if p := envOr("FUSION_OPS_HOST_DISK_PATHS", ""); p != "" {
+		metricsPaths = strings.Split(p, ",")
+	}
+	go hostmetrics.Loop(ctx, pool, 5*time.Minute, metricsPaths, envOr("FUSION_OPS_HOST_METRICS", "1") == "0")
 
 	if err := api.NewServer(pool).Run(ctx, addr); err != nil {
 		slog.Error("server exited", "error", err)

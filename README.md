@@ -39,6 +39,9 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | `FUSION_OPS_PROBE_KEYWORD` | unset (rule off) | Body must contain this substring; `FUSION_OPS_PROBE_KEYWORD_INVERT=1` inverts (must NOT contain) — issue #34 |
 | `FUSION_OPS_PROBE_TCP` | unset (checks off) | Comma list of `host:port` connect checks — issue #34 |
 | `FUSION_OPS_PROBE_PING` | unset (check off) | ICMP echo target via the `ping` binary (unprivileged; missing binary = skipped) — issue #34 |
+| `FUSION_OPS_PROBE_LOGIN_BASE` | unset (checks off) | Login-chain checks against this base: POST `/api/auth/login` with dummy creds (400/401/403/422/429 = alive; 404/5xx = FAIL) + GET `/auth/api/identity/.well-known/jwks.json` (gateway→identity) — issue #35 |
+| `FUSION_OPS_PUSH_WATCH` | unset (watch off) | Comma list of `name:timeout` push heartbeats to watch (e.g. `nightly:30m`); stale/missing/down heartbeat FAILs and rides the normal debounce/alert pipeline — issue #35 |
+| `FUSION_OPS_HOST_WATCH` | `0` (off) | `1` = watch the VPS host-metrics row written by the API server: disk (min free GB / max used pct), memory, CPU; thresholds overridable via `FUSION_OPS_HOST_DISK_MIN_GB` (10), `FUSION_OPS_HOST_DISK_MAX_PCT` (85), `FUSION_OPS_HOST_MEM_MAX_PCT` (90), `FUSION_OPS_HOST_CPU_MAX_PCT` (90), `FUSION_OPS_HOST_MAX_AGE` (15m) — issue #35 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | unset (DNS probe skips) | Expected VPS IP for the DNS check |
 | `FUSION_OPS_PROBE_INTERVAL` | `5m` | Daemon cadence |
 | `FUSION_OPS_ALERT_WEBHOOK` | unset (log only) | POST target for alert payloads (ingest-contract body; prod: fusion-sv `:9100/api/v1/alerts/ingest`) |
@@ -150,6 +153,7 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 | `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` / `GET /api/task-items` | Task-efficiency reads (issue #30/#32; tenant-pinned, see section above) |
 | `GET /api/eval-reports[?limit=]` / `GET /api/eval-reports/{name}` | Read-only eval report serving (issue #32) from `FUSION_OPS_EVAL_REPORTS_DIR`; list peeks `run_id` / `gate_decision.decision` |
 | `GET /api/episode-manifests[?limit=]` / `GET /api/episode-manifests/{name}` | Read-only episode manifest serving (issue #32) from `FUSION_OPS_EPISODE_MANIFESTS_DIR`; list peeks `records_total` / `records_passed` |
+| `POST /api/push/{token}?status=up\|down[&msg=][&ping=ms]` | Push heartbeat ingest (issue #35): scripts/devices self-report liveness; lands as `ops_events` source=`push` rows the Mac probe watches for staleness |
 
 ## Configuration (env)
 
@@ -169,6 +173,8 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 | `FUSION_OPS_SHELL_ADMIN_KEY` | _(empty)_ | Gateway `web_shell.admin_key` — unset disables shell registration/heartbeat |
 | `FUSION_OPS_SHELL_UPSTREAM` | `http://127.0.0.1:11400` | Upstream advertised in the fusion-ops shell manifest |
 | `FUSION_OPS_SHELL_KEY_FILE` | `~/.fusion-ops/web_module_key` | Gateway-issued fm- module key store (0600, persisted from the registration response) |
+| `FUSION_OPS_PUSH_TOKENS` | _(empty)_ | Push heartbeat tokens, `token:name` pairs comma-separated (generate with `openssl rand -hex 16`); restart to apply — issue #35 |
+| `FUSION_OPS_HOST_METRICS` | `1` | `0` disables the API server's host self-report (disk/mem/CPU into `ops_events` every 5m, source=`ops`); `FUSION_OPS_HOST_DISK_PATHS` adds statfs paths (default `/`) — issue #35 |
 
 ## Development
 

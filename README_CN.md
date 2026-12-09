@@ -31,6 +31,9 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | `FUSION_OPS_PROBE_KEYWORD` | 未设置（规则关闭） | body 必须包含该子串；`FUSION_OPS_PROBE_KEYWORD_INVERT=1` 反转（必须不包含）— issue #34 |
 | `FUSION_OPS_PROBE_TCP` | 未设置（检查关闭） | 逗号分隔的 `host:port` 连接检查 — issue #34 |
 | `FUSION_OPS_PROBE_PING` | 未设置（检查关闭） | 经 `ping` 二进制的 ICMP 回声目标（非特权；无 ping 二进制则跳过）— issue #34 |
+| `FUSION_OPS_PROBE_LOGIN_BASE` | 未设置（检查关闭） | 登录链检查：POST `/api/auth/login` 携带假凭证（400/401/403/422/429 = 存活；404/5xx = FAIL）+ GET `/auth/api/identity/.well-known/jwks.json`（网关→identity 链）— issue #35 |
+| `FUSION_OPS_PUSH_WATCH` | 未设置（监控关闭） | 逗号分隔的 `name:timeout` push 心跳监控（如 `nightly:30m`）；心跳缺失/过期/报 down 会 FAIL 并走既有去抖告警管线 — issue #35 |
+| `FUSION_OPS_HOST_WATCH` | `0`（关闭） | `1` = 监控 API server 上报的 VPS 主机指标行：磁盘（最小剩余 GB / 最大使用率）、内存、CPU；阈值可经 `FUSION_OPS_HOST_DISK_MIN_GB`（10）、`FUSION_OPS_HOST_DISK_MAX_PCT`（85）、`FUSION_OPS_HOST_MEM_MAX_PCT`（90）、`FUSION_OPS_HOST_CPU_MAX_PCT`（90）、`FUSION_OPS_HOST_MAX_AGE`（15m）覆盖 — issue #35 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | 未设置（跳过 DNS 探测） | DNS 检查用的期望 VPS IP |
 | `FUSION_OPS_PROBE_INTERVAL` | `5m` | 守护进程节奏 |
 | `FUSION_OPS_ALERT_WEBHOOK` | 未设置（仅记日志） | 告警 payload 的 POST 目标（ingest 契约 body；生产：fusion-sv `:9100/api/v1/alerts/ingest`） |
@@ -115,7 +118,7 @@ go run ./cmd/fusion-broker
 | `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` / `GET /api/task-items` | 任务效率读接口（issue #30/#32；租户绑定，见上节） |
 | `GET /api/eval-reports[?limit=]` / `GET /api/eval-reports/{name}` | 只读 eval 报告服务（issue #32），目录由 `FUSION_OPS_EVAL_REPORTS_DIR` 配置；列表窥探 `run_id` / `gate_decision.decision` |
 | `GET /api/episode-manifests[?limit=]` / `GET /api/episode-manifests/{name}` | 只读 episode manifest 服务（issue #32），目录由 `FUSION_OPS_EPISODE_MANIFESTS_DIR` 配置；列表窥探 `records_total` / `records_passed` |
-| `GET /api/task-usage` / `GET /api/task-cohort-compare` / `GET /api/task-weekly` | 任务效率读取（issue #30；租户锚定，见上节） |
+| `POST /api/push/{token}?status=up\|down[&msg=][&ping=ms]` | Push 心跳上报（issue #35）：脚本/设备自报存活；落为 `ops_events` source=`push` 行，Mac 探测端监控其过期 |
 
 ## 配置（环境变量）
 
@@ -135,6 +138,8 @@ go run ./cmd/fusion-broker
 | `FUSION_OPS_SHELL_ADMIN_KEY` | _（空）_ | 网关 `web_shell.admin_key` —— 未设置则禁用 shell 注册/心跳 |
 | `FUSION_OPS_SHELL_UPSTREAM` | `http://127.0.0.1:11400` | fusion-ops shell 清单里声明的 upstream |
 | `FUSION_OPS_SHELL_KEY_FILE` | `~/.fusion-ops/web_module_key` | 网关签发的 fm- 模块密钥存储（0600，来自注册响应） |
+| `FUSION_OPS_PUSH_TOKENS` | _（空）_ | Push 心跳 token，逗号分隔的 `token:name` 对（用 `openssl rand -hex 16` 生成）；重启生效 — issue #35 |
+| `FUSION_OPS_HOST_METRICS` | `1` | `0` 关闭 API server 的主机自报（磁盘/内存/CPU 每 5 分钟写入 `ops_events`，source=`ops`）；`FUSION_OPS_HOST_DISK_PATHS` 追加 statfs 路径（默认 `/`）— issue #35 |
 
 ## 开发
 
