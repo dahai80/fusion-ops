@@ -375,6 +375,23 @@ Unauthenticated requests return 401; a gateway session reaching
 `/api/v1/artifacts` gets `session_required`-style auth errors instead of
 `502 upstream_error` once the engine is up.
 
+### Probe breadth (issue #34, phase 1)
+
+Beyond the original HTTP/TLS/DNS set the probe carries TCP connect and
+ICMP ping checks plus HTTP hardening, all env-configured:
+
+- `FUSION_OPS_PROBE_TCP` — comma list of `host:port` connect checks
+  (result names `tcp:<host:port>`); pass = dial within timeout.
+- `FUSION_OPS_PROBE_PING` — one ICMP echo target via the platform
+  `ping` binary (`ping:<host>`), unprivileged, `-c 1`; missing binary
+  records a skipped-OK result (mirrors the DNS skip, never false-alarms).
+- `FUSION_OPS_PROBE_KEYWORD` — site HTTP checks must find this substring
+  in the body (result names unchanged); `FUSION_OPS_PROBE_KEYWORD_INVERT=1`
+  inverts the rule (body must NOT contain it — e.g. probe an error banner).
+- Every check records `latency_ms` (connect time / RTT / response time)
+  in the `health_probe` payload and the `ops_events.latency_ms` column
+  (column pre-existed; no migration).
+
 Mac probe install (one-off):
 ```bash
 mkdir -p ~/.fusion-ops/bin ~/.fusion-ops/logs

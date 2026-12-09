@@ -12,7 +12,7 @@ privacy-compliant.
 | `cmd/migrate` | Standalone deploy-time migration runner (idempotent, advisory-locked) |
 | `cmd/fusion-ops` | API server: threshold query + issue backfill + periodic clustering; fails closed on missing DB privileges |
 | `cmd/fusion-ops-job` | One-shot maintenance jobs (`-job=retention\|cluster\|migrate\|taskproj`) for supervisor T2 scheduling; `-job=taskproj -taskproj-file=<jsonl>` imports a metadata-only task-efficiency export (issue #30) |
-| `cmd/fusion-ops-probe` | Blackbox site-health probe (issue #4): HTTP paths + TLS expiry + DNS vs expected IP; 2-round debounce; alerts via supervisor channel webhook |
+| `cmd/fusion-ops-probe` | Blackbox site-health probe (issue #4/#34): HTTP paths (keyword + status-code rules) + TLS expiry + DNS vs expected IP + TCP connect + ICMP ping; latency recorded per check; 2-round debounce; alerts via supervisor channel webhook |
 | `cmd/fusion-broker` | fusion-link device broker (issue #10): WSS endpoint behind nginx `/link/`, device registry + 24h task mailbox in `fusion_ops`, Prometheus metrics on `:11401` |
 | `cmd/fusion-ops-clean` | scheduled junk/log sweep (issue #15): glob policy + age floor + per-run size budget, dry-run by default, every decision audited into `cleanup_audit`; never touches git-tracked files. Two-stage confirmation (issue #17): real deletion needs a reviewed plan manifest (`-confirm` with a matching candidate-set hash) and confirmed files sit in a 7-day quarantine before expiry purge; model weights (`checkpoints/`, `*.safetensors`, `*.gguf`, `*.ckpt`, `*.pt`, `*.pth`) are never candidates. VPS timer 04:10 (`/opt/fusion-ops`); Mac launchd 10:00 (`~/fusion`, see docs/operations.md) |
 | `cmd/fusion-ops-report` | operational report publisher (issue #24): renders the approved daily/weekly/monthly template from live ops data into `ops_reports` (idempotent per kind+period); VPS timer 07:30 with `-kind=auto` (daily always, weekly on Monday, monthly on the 1st). Read back via `GET /api/reports` / `GET /api/reports/{id}` — consumed by the web-shell report viewer (web-shell#206); `kind` also accepts `business-daily/weekly/monthly` (issue #29, web-shell#208 — the workspace business-ops generator inserts directly, no write API) |
@@ -35,7 +35,10 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | Env | Default | Meaning |
 |---|---|---|
 | `FUSION_OPS_PROBE_SITE` | `https://fusion-mlx.cn` | Probe target base |
-| `FUSION_OPS_PROBE_PATHS` | `/,/auth/` | HTTP paths (2xx + non-empty body = pass) |
+| `FUSION_OPS_PROBE_PATHS` | `/,/auth/` | HTTP paths (accepted status + non-empty body = pass) |
+| `FUSION_OPS_PROBE_KEYWORD` | unset (rule off) | Body must contain this substring; `FUSION_OPS_PROBE_KEYWORD_INVERT=1` inverts (must NOT contain) — issue #34 |
+| `FUSION_OPS_PROBE_TCP` | unset (checks off) | Comma list of `host:port` connect checks — issue #34 |
+| `FUSION_OPS_PROBE_PING` | unset (check off) | ICMP echo target via the `ping` binary (unprivileged; missing binary = skipped) — issue #34 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | unset (DNS probe skips) | Expected VPS IP for the DNS check |
 | `FUSION_OPS_PROBE_INTERVAL` | `5m` | Daemon cadence |
 | `FUSION_OPS_ALERT_WEBHOOK` | unset (log only) | POST target for alert payloads (ingest-contract body; prod: fusion-sv `:9100/api/v1/alerts/ingest`) |
