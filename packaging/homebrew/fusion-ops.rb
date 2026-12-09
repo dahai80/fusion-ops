@@ -11,7 +11,7 @@
 class FusionOps < Formula
     desc "Fusion ops-data flywheel — ops store API, broker, probe and jobs"
     homepage "https://github.com/dahai80/fusion-ops"
-    version "0.0.28"
+    version "0.0.29"
     license "MIT"
 
     base_url = "https://github.com/dahai80/fusion-ops/releases/download/v#{version}"
@@ -19,21 +19,21 @@ class FusionOps < Formula
     on_macos do
         on_arm do
             url "#{base_url}/fusion-ops-v#{version}-darwin-arm64.tar.gz"
-            sha256 "dc1be43eaf63d89f6281062d39e34e06d128ec771016de8657e8e42c194bca3b"
+            sha256 "be593be3925e3ff493b9d594f65602f676eda2eb12c33a0c3c3e5342f481a3ab"
         end
         on_intel do
             url "#{base_url}/fusion-ops-v#{version}-darwin-amd64.tar.gz"
-            sha256 "3e206a660e8dab911da38cf718a83165561bf6026b9bf65d91605827d8376919"
+            sha256 "8623748c023a3fc0e4591e5653a1d0e6140bda322269ade3fe1af329ae997a51"
         end
     end
     on_linux do
         on_arm do
             url "#{base_url}/fusion-ops-v#{version}-linux-arm64.tar.gz"
-            sha256 "7e9a04b679d6ad46c4c28ac71d3d237c7681e3106fdd97bf83e033356475a2fb"
+            sha256 "58673aec2af5525589745403bb96f5395583ca50edbc347905d3b1f366a83d14"
         end
         on_intel do
             url "#{base_url}/fusion-ops-v#{version}-linux-amd64.tar.gz"
-            sha256 "c7672904dad5f6bce9491928e221d23a000a90c050913428d73639222fb71d2a"
+            sha256 "8d61a2e3abd17fe7599db1286799b06c23c7d7f5c6b6b82be4059d3836dd9df1"
         end
     end
 
