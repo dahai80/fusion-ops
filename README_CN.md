@@ -32,6 +32,7 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | `FUSION_OPS_PROBE_TCP` | 未设置（检查关闭） | 逗号分隔的 `host:port` 连接检查 — issue #34 |
 | `FUSION_OPS_PROBE_PING` | 未设置（检查关闭） | 经 `ping` 二进制的 ICMP 回声目标（非特权；无 ping 二进制则跳过）— issue #34 |
 | `FUSION_OPS_PROBE_LOGIN_BASE` | 未设置（检查关闭） | 登录链检查：POST `/api/auth/login` 携带假凭证（400/401/403/422/429 = 存活；404/5xx = FAIL）+ GET `/auth/api/identity/.well-known/jwks.json`（网关→identity 链）— issue #35 |
+| `FUSION_OPS_PROBE_HTTP` | 未设置（检查关闭） | 运维自定义 HTTP 检查，逗号分隔的 `name=path@codes[~keyword]`（keyword `!` 前缀反转；含 3xx 期望码时判定重定向响应本身）— issue #38 |
 | `FUSION_OPS_PUSH_WATCH` | 未设置（监控关闭） | 逗号分隔的 `name:timeout` push 心跳监控（如 `nightly:30m`）；心跳缺失/过期/报 down 会 FAIL 并走既有去抖告警管线 — issue #35 |
 | `FUSION_OPS_HOST_WATCH` | `0`（关闭） | `1` = 监控 API server 上报的 VPS 主机指标行：磁盘（最小剩余 GB / 最大使用率）、内存、CPU；阈值可经 `FUSION_OPS_HOST_DISK_MIN_GB`（10）、`FUSION_OPS_HOST_DISK_MAX_PCT`（85）、`FUSION_OPS_HOST_MEM_MAX_PCT`（90）、`FUSION_OPS_HOST_CPU_MAX_PCT`（90）、`FUSION_OPS_HOST_MAX_AGE`（15m）覆盖 — issue #35 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | 未设置（跳过 DNS 探测） | DNS 检查用的期望 VPS IP |

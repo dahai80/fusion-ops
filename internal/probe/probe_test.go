@@ -636,3 +636,99 @@ func TestHostChecksMissingStaleUnparsable(t *testing.T) {
 		}
 	}
 }
+
+// Issue #38: operator-configured HTTP checks (name=path@codes[~keyword]).
+
+func TestParseHTTPChecks(t *testing.T) {
+	base := "https://example.test"
+	checks, err := probe.ParseHTTPChecks(
+		`office-home=/office@307, office-models=/api/office/models@401, bench=/api/benchmarks?limit=1@200~"items", inv=/health@200~!maintenance`,
+		base)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if len(checks) != 4 {
+		t.Fatalf("got %d checks", len(checks))
+	}
+	if checks[0].URL != base+"/office" || checks[0].Name != "http:office-home" {
+		t.Errorf("first = %+v", checks[0])
+	}
+	if len(checks[0].AcceptedCodes) != 1 || checks[0].AcceptedCodes[0] != 307 {
+		t.Errorf("codes = %v", checks[0].AcceptedCodes)
+	}
+	if checks[1].AcceptedCodes[0] != 401 {
+		t.Errorf("model codes = %v", checks[1].AcceptedCodes)
+	}
+	if checks[2].URL != base+"/api/benchmarks?limit=1" || checks[2].Keyword != `"items"` || checks[2].AcceptedCodes[0] != 200 {
+		t.Errorf("bench = %+v", checks[2])
+	}
+	if !checks[3].InvertKeyword || checks[3].Keyword != "maintenance" {
+		t.Errorf("invert = %+v", checks[3])
+	}
+	if _, err := probe.ParseHTTPChecks("bad", base); err == nil {
+		t.Error("entry without = must error")
+	}
+	if _, err := probe.ParseHTTPChecks("x=/p@abc", base); err == nil {
+		t.Error("bad code must error")
+	}
+}
+
+func TestHTTPCheckRedirectExpectation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/office" {
+			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+			return
+		}
+		w.Write([]byte("login page"))
+	}))
+	defer srv.Close()
+	r := probe.CheckHTTPSpec(context.Background(), srv.Client(), probe.HTTPCheck{
+		URL: srv.URL + "/office", Name: "office", AcceptedCodes: []int{307},
+	})
+	if !r.OK || !strings.Contains(r.Detail, "status 307") {
+		t.Errorf("3xx expectation must see the redirect itself: %+v", r)
+	}
+	// Without a 3xx in the accepted list the default policy chases the
+	// redirect and judges the landing page (established site:/ semantics).
+	r = probe.CheckHTTPSpec(context.Background(), srv.Client(), probe.HTTPCheck{
+		URL: srv.URL + "/office", Name: "office2",
+	})
+	if !r.OK {
+		t.Errorf("redirected landing page 200 must pass: %+v", r)
+	}
+}
+
+func TestRunRoundIncludesHTTPChecks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"items":[]}`))
+	}))
+	defer srv.Close()
+	checks, err := probe.ParseHTTPChecks("bench=/api/benchmarks?limit=1@200~items", srv.URL)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	cfg := probe.Config{
+		SiteBase:   srv.URL,
+		Paths:      []string{"/"},
+		HTTPChecks: checks,
+		Resolver: func(_ context.Context, _ string) ([]string, error) {
+			return []string{"10.0.0.1"}, nil
+		},
+	}
+	results, counted := probe.RunRound(cfg, srv.Client())
+	if !counted {
+		t.Fatal("round must be counted")
+	}
+	found := false
+	for _, r := range results {
+		if r.Name == "http:bench" {
+			found = true
+			if !r.OK {
+				t.Errorf("http:bench = %+v", r)
+			}
+		}
+	}
+	if !found {
+		t.Error("configured HTTP checks must run in the round")
+	}
+}

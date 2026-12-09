@@ -45,6 +45,7 @@ type Config struct {
 	LoginBase      string       // login-chain base URL; empty = login probes disabled (issue #35)
 	PushTargets    []PushTarget // watched push heartbeats (issue #35)
 	Host           *HostWatch   // host resource thresholds; nil = host checks disabled (issue #35)
+	HTTPChecks     []HTTPCheck  // operator-configured HTTP checks (issue #38)
 	Resolver       func(ctx context.Context, host string) ([]string, error)
 }
 
@@ -143,6 +144,9 @@ func RunRound(cfg Config, client *http.Client) (results []Result, counted bool) 
 		results = append(results, CheckPing(ctx, cfg.PingHost, "ping:"+cfg.PingHost))
 	}
 	results = append(results, LoginChecks(ctx, client, cfg)...)
+	for _, hc := range cfg.HTTPChecks {
+		results = append(results, CheckHTTPSpec(ctx, client, hc))
+	}
 
 	if !proberAlive(ctx, cfg) {
 		for i := range results {
@@ -201,7 +205,20 @@ func CheckHTTPSpec(ctx context.Context, client *http.Client, hc HTTPCheck) Resul
 	if hc.Body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := client.Do(req)
+	effective := client
+	for _, c := range hc.AcceptedCodes {
+		if c >= 300 && c <= 399 {
+			// A 3xx expectation must see the redirect response itself,
+			// not the redirected-to response the default policy chases.
+			clone := *client
+			clone.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+			effective = &clone
+			break
+		}
+	}
+	resp, err := effective.Do(req)
 	r.LatencyMS = time.Since(start).Milliseconds()
 	if err != nil {
 		r.Detail = err.Error()
@@ -652,6 +669,14 @@ func LoadConfig() Config {
 	cfg.Keyword = os.Getenv("FUSION_OPS_PROBE_KEYWORD")
 	cfg.KeywordInvert = os.Getenv("FUSION_OPS_PROBE_KEYWORD_INVERT") == "1"
 	cfg.LoginBase = os.Getenv("FUSION_OPS_PROBE_LOGIN_BASE")
+	if h := os.Getenv("FUSION_OPS_PROBE_HTTP"); h != "" {
+		checks, err := ParseHTTPChecks(h, cfg.SiteBase)
+		if err != nil {
+			slog.Warn("invalid FUSION_OPS_PROBE_HTTP, extra HTTP checks disabled", "error", err)
+		} else {
+			cfg.HTTPChecks = checks
+		}
+	}
 	if w := os.Getenv("FUSION_OPS_PUSH_WATCH"); w != "" {
 		targets, err := ParsePushWatch(w)
 		if err != nil {
@@ -897,4 +922,58 @@ func HostChecks(ctx context.Context, st Store, w HostWatch) []Result {
 	}
 	results = append(results, r)
 	return results
+}
+
+// ParseHTTPChecks parses the FUSION_OPS_PROBE_HTTP env value (issue #38):
+// comma-separated specs `name=path@codes[~keyword]`. codes is a csv of
+// accepted status codes (empty = default 2xx); prefix the keyword with `!`
+// to invert (body must NOT contain it). Example:
+//
+//	office-home=/office@307,office-models=/api/office/models@401,
+//	benchmarks=/api/benchmarks?limit=1@200~"items"
+func ParseHTTPChecks(s, base string) ([]HTTPCheck, error) {
+	checks := []HTTPCheck{}
+	for _, part := range strings.Split(s, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		eq := strings.IndexByte(part, '=')
+		if eq <= 0 {
+			return nil, fmt.Errorf("http check %q: expected name=path", part)
+		}
+		name, rest := part[:eq], part[eq+1:]
+		hc := HTTPCheck{Name: "http:" + name}
+		// Trailing ~keyword (optional, `!` prefix inverts), then @codes.
+		if tilde := strings.LastIndexByte(rest, '~'); tilde >= 0 {
+			kw := rest[tilde+1:]
+			rest = rest[:tilde]
+			if strings.HasPrefix(kw, "!") {
+				hc.Keyword = strings.TrimPrefix(kw, "!")
+				hc.InvertKeyword = true
+			} else {
+				hc.Keyword = kw
+			}
+		}
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			for _, c := range strings.Split(rest[at+1:], ",") {
+				c = strings.TrimSpace(c)
+				if c == "" {
+					continue
+				}
+				n, err := strconv.Atoi(c)
+				if err != nil || n < 100 || n > 599 {
+					return nil, fmt.Errorf("http check %q: bad status code %q", part, c)
+				}
+				hc.AcceptedCodes = append(hc.AcceptedCodes, n)
+			}
+			rest = rest[:at]
+		}
+		if rest == "" {
+			return nil, fmt.Errorf("http check %q: empty path", part)
+		}
+		hc.URL = base + rest
+		checks = append(checks, hc)
+	}
+	return checks, nil
 }

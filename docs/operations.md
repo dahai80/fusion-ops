@@ -392,6 +392,18 @@ ICMP ping checks plus HTTP hardening, all env-configured:
   in the `health_probe` payload and the `ops_events.latency_ms` column
   (column pre-existed; no migration).
 
+### Operator-configured HTTP checks (issue #38)
+
+`FUSION_OPS_PROBE_HTTP` adds arbitrary HTTP checks to every round, spec
+`name=path@codes[~keyword]` per entry (comma-separated, `!` keyword prefix
+inverts, a 3xx accepted code judges the redirect response itself instead of
+following it). Shipped coverage for the 2026-12-09 office-suite rollout
+gaps (issue #37/#38, CN host):
+
+- `office-home=/office@307` — SSR page + identity session path alive
+- `office-models=/api/office/models@401` — route + DB reachable, auth-gated
+- `benchmarks=/api/benchmarks?limit=1@200~data` — JSON body sanity
+
 ### Login-chain watching, push heartbeats, host metrics (issue #35, phase 2)
 
 Born from the 2026-12-09 fusion-mlx.cn login outage (stale deployed
