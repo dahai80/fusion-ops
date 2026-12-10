@@ -11,8 +11,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"sort"
@@ -50,7 +53,13 @@ type Config struct {
 	JournalUnit            string
 	JournalWindow          string
 	JournalPatterns        []string
+	JournalSpecs           []string
 	ServicesMustBeInactive []string
+	NtfyURL                string
+	NtfyToken              string
+	NtfyRoundtripTopic     string
+	KeyHashEnvService      string
+	KeyHashEnvVar          string
 }
 
 func LoadConfig(get func(string) string) Config {
@@ -70,8 +79,26 @@ func LoadConfig(get func(string) string) Config {
 		JournalUnit:            get("FUSION_OPS_DRIFT_JOURNAL_UNIT"),
 		JournalWindow:          get("FUSION_OPS_DRIFT_JOURNAL_WINDOW"),
 		JournalPatterns:        splitCSV(get("FUSION_OPS_DRIFT_JOURNAL_PATTERNS")),
+		JournalSpecs:           splitSpecs(get("FUSION_OPS_DRIFT_JOURNAL_SPECS")),
 		ServicesMustBeInactive: splitCSV(get("FUSION_OPS_DRIFT_SERVICES_INACTIVE")),
+		NtfyURL:                strings.TrimRight(get("FUSION_OPS_DRIFT_NTFY_URL"), "/"),
+		NtfyToken:              get("FUSION_OPS_DRIFT_NTFY_TOKEN"),
+		NtfyRoundtripTopic:     get("FUSION_OPS_DRIFT_NTFY_ROUNDTRIP_TOPIC"),
+		KeyHashEnvService:      get("FUSION_OPS_DRIFT_KEY_HASH_ENV_SERVICE"),
+		KeyHashEnvVar:          get("FUSION_OPS_DRIFT_KEY_HASH_ENV_VAR"),
 	}
+}
+
+// splitSpecs parses multi-unit journal watch specs "unit:pat1,pat2"
+// separated by ";" (single-unit vars stay supported for backward compat).
+func splitSpecs(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ";") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func splitCSV(s string) []string {
@@ -118,6 +145,20 @@ func Run(ctx context.Context, cfg Config) Result {
 	}
 	if cfg.JournalUnit != "" && len(cfg.JournalPatterns) > 0 {
 		res.check(journalCheck(ctx, cfg.JournalUnit, cfg.JournalWindow, cfg.JournalPatterns))
+	}
+	for _, spec := range cfg.JournalSpecs {
+		unit, patterns, ok := strings.Cut(spec, ":")
+		if !ok || unit == "" || patterns == "" {
+			res.check(Check{Name: "journal-spec", OK: false, Detail: "malformed spec (want unit:pat1,pat2): " + spec})
+			continue
+		}
+		res.check(journalCheck(ctx, unit, cfg.JournalWindow, splitCSV(patterns)))
+	}
+	if cfg.NtfyURL != "" && cfg.NtfyRoundtripTopic != "" {
+		res.check(ntfyRoundtripCheck(ctx, cfg.NtfyURL, cfg.NtfyToken, cfg.NtfyRoundtripTopic))
+	}
+	if cfg.KeyHashEnvService != "" && cfg.KeyHashEnvVar != "" && cfg.GatewayConfig != "" {
+		res.check(keyHashPairCheck(cfg.GatewayConfig, cfg.AllowedService, cfg.KeyHashEnvService, cfg.KeyHashEnvVar))
 	}
 	for _, svc := range cfg.ServicesMustBeInactive {
 		res.check(serviceInactiveCheck(svc))
@@ -435,4 +476,148 @@ func parseServiceAllowedModels(conf, service string) []string {
 		return models
 	}
 	return nil
+}
+
+// ntfyRoundtripCheck closes the notification loop: publish a unique body to
+// the roundtrip topic and consume it back via the JSON poll endpoint. The
+// token is passed through; neither token nor message bodies are logged.
+func ntfyRoundtripCheck(ctx context.Context, base, token, topic string) Check {
+	name := "ntfy-roundtrip"
+	body := fmt.Sprintf("roundtrip-%d", time.Now().UnixNano())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/"+topic, strings.NewReader(body))
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "publish request build failed: " + err.Error()}
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "publish failed: " + err.Error()}
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return Check{Name: name, OK: false, Detail: fmt.Sprintf("publish got %d", resp.StatusCode)}
+	}
+	time.Sleep(time.Second)
+	greq, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/"+topic+"/json?poll=1", nil)
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "poll request build failed: " + err.Error()}
+	}
+	if token != "" {
+		greq.Header.Set("Authorization", "Bearer "+token)
+	}
+	gresp, err := http.DefaultClient.Do(greq)
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "consume failed: " + err.Error()}
+	}
+	defer gresp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(gresp.Body, 1<<20))
+	found := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		var m struct {
+			Event   string `json:"event"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && m.Event == "message" && m.Message == body {
+			found = true
+		}
+	}
+	if !found {
+		return Check{Name: name, OK: false, Detail: "published message not consumable back"}
+	}
+	return Check{Name: name, OK: true, Detail: "publish+consume roundtrip ok"}
+}
+
+// keyHashPairCheck guards the office-chat key pair end to end: the value
+// of envVar inside the envService process environment must equal the
+// sha256 of the gateway api_keys entry named envService. Neither value is
+// ever logged; only a boolean comparison result leaves this function.
+func keyHashPairCheck(configPath, service, envService, envVar string) Check {
+	name := "key-hash-pair"
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "config read failed: " + err.Error()}
+	}
+	key := parseServiceKey(string(raw), service)
+	if key == "" {
+		return Check{Name: name, OK: false, Detail: "gateway key entry for " + service + " not found"}
+	}
+	pid, err := findMainPID(envService)
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: err.Error()}
+	}
+	envRaw, err := os.ReadFile("/proc/" + pid + "/environ")
+	if err != nil {
+		return Check{Name: name, OK: false, Detail: "environ read failed: " + err.Error()}
+	}
+	have := ""
+	for _, kv := range strings.Split(string(envRaw), "\x00") {
+		if v, ok := strings.CutPrefix(kv, envVar+"="); ok {
+			have = v
+		}
+	}
+	if have == "" {
+		return Check{Name: name, OK: false, Detail: envVar + " missing from " + envService + " process env"}
+	}
+	if have == key {
+		return Check{Name: name, OK: true, Detail: "key pair matches (raw form)"}
+	}
+	sum := sha256.Sum256([]byte(key))
+	if hex.EncodeToString(sum[:]) == have {
+		return Check{Name: name, OK: true, Detail: "key pair matches (sha256 form)"}
+	}
+	return Check{Name: name, OK: false, Detail: envVar + " does not match " + service + " key in raw or sha256 form (values never logged)"}
+}
+
+// parseServiceKey extracts the `key:` value from the api_keys list entry
+// named <service> in the gateway yaml, using the same item-block scan as
+// parseServiceAllowedModels.
+func parseServiceKey(conf, service string) string {
+	lines := strings.Split(conf, "\n")
+	type item struct {
+		indent int
+		lines  []string
+	}
+	var items []item
+	cur := -1
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		if strings.HasPrefix(trimmed, "- ") && (cur < 0 || indent <= items[cur].indent) {
+			items = append(items, item{indent: indent, lines: []string{trimmed}})
+			cur = len(items) - 1
+			continue
+		}
+		if cur >= 0 && indent > items[cur].indent {
+			items[cur].lines = append(items[cur].lines, trimmed)
+		} else {
+			cur = -1
+		}
+	}
+	for _, it := range items {
+		hasName := false
+		for _, l := range it.lines {
+			l = strings.TrimPrefix(l, "- ")
+			if strings.HasPrefix(l, "name:") && strings.TrimSpace(strings.TrimPrefix(l, "name:")) == service {
+				hasName = true
+				break
+			}
+		}
+		if !hasName {
+			continue
+		}
+		for _, l := range it.lines {
+			bare := strings.TrimPrefix(l, "- ")
+			if strings.HasPrefix(bare, "key:") {
+				val := strings.TrimSpace(strings.TrimPrefix(bare, "key:"))
+				return strings.Trim(val, "\"'")
+			}
+		}
+	}
+	return ""
 }

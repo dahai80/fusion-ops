@@ -45,12 +45,16 @@ Legend: 🤖 = automated (fusion-ops), ✋ = manual review.
 | TLS renewal runway (>30d) + cert rotation plan if <45d | ✋ probe history |
 | Retention/cleanup policy review: age floors, budgets, quarantine purge | ✋ clean-config.json + cleanup_audit |
 | Dependency lock refresh (`requirements.lock`, go deps) | ✋ sync-deps.sh dry run |
-| Host drift reports fresh + green (drift:cn 6 checks, drift:hk 8 checks) | 🤖 probe `drift:*` — issue #38 shipped v0.0.30 |
+| Host drift reports fresh + green (drift:cn 9 checks, drift:hk 9 checks) | 🤖 probe `drift:*` — issue #38 shipped v0.0.30 |
 | Restore drill: pick one recent backup, verify readable | ✋ fusion-sv backup target |
 
-## Open monitoring gaps (small follow-ups, #38 closed with the drift framework in place)
+## Open monitoring gaps
 
-- Authenticated `/api/office/models` probe (key-drift + allowlist count in one)
-- ntfy publish+consume round-trip check
-- bench.dpdns.org (HK host) as a second probe base
-- identity journald ReadOnlySQLTransactionError watcher (needs log shipping)
+(None currently — the four #38 leftovers shipped v0.0.31: the
+authenticated office-models probe was replaced by the `key-hash-pair`
+drift check — the endpoint needs an identity user session so key drift
+is covered by comparing the gateway site-bff key against the bench-site
+process env; ntfy publish+consume round-trip runs on HK; bench.dpdns.org
+is watched by the second Mac probe instance (`bench:*` results); the
+identity `ReadOnlySQLTransactionError` journal watcher runs on CN via
+`FUSION_OPS_DRIFT_JOURNAL_SPECS`.)

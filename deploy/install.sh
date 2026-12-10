@@ -28,6 +28,8 @@ install -m 644 "$STAGE"/deploy/fusion-ops.service \
                "$STAGE"/deploy/fusion-ops-clean.timer \
                "$STAGE"/deploy/fusion-ops-clean-confirm.service \
                "$STAGE"/deploy/fusion-ops-clean-confirm.timer \
+               "$STAGE"/deploy/fusion-ops-drift.service \
+               "$STAGE"/deploy/fusion-ops-drift.timer \
                "$STAGE"/deploy/fusion-artifacts-engine.service \
                "$STAGE"/deploy/fusion-ops-report.service \
                "$STAGE"/deploy/fusion-ops-report.timer \

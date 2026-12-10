@@ -350,7 +350,8 @@ func TestCheckHTTPSpecKeywordAndCodes(t *testing.T) {
 	}
 }
 
-func TestCheckHTTPSpecInvertKeyword(t *testing.T) {	var n int
+func TestCheckHTTPSpecInvertKeyword(t *testing.T) {
+	var n int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		n++
 		if n == 1 {
