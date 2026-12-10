@@ -45,14 +45,12 @@ Legend: 🤖 = automated (fusion-ops), ✋ = manual review.
 | TLS renewal runway (>30d) + cert rotation plan if <45d | ✋ probe history |
 | Retention/cleanup policy review: age floors, budgets, quarantine purge | ✋ clean-config.json + cleanup_audit |
 | Dependency lock refresh (`requirements.lock`, go deps) | ✋ sync-deps.sh dry run |
-| Env inventory drift vs #38 §5 manifest (when shipped) | 🤖 planned |
+| Host drift reports fresh + green (drift:cn 6 checks, drift:hk 8 checks) | 🤖 probe `drift:*` — issue #38 shipped v0.0.30 |
 | Restore drill: pick one recent backup, verify readable | ✋ fusion-sv backup target |
 
-## Open monitoring gaps (tracked in #38, items 3-7)
+## Open monitoring gaps (small follow-ups, #38 closed with the drift framework in place)
 
-- HK tunnel monitor (15436 reverse forward, gateway 11432, ntfy 2586)
-- nginx route-drift check (explicit `location /api/office/` before catch-all)
-- Env inventory drift (bench-site drop-ins, both hosts)
-- SQLite schema drift vs `fusion-site/src/db/schema.ts`
-- Log watchers: SqliteError / readonly-transaction / pgpool-must-stay-down
-- bench.dpdns.org (HK host) probe base
+- Authenticated `/api/office/models` probe (key-drift + allowlist count in one)
+- ntfy publish+consume round-trip check
+- bench.dpdns.org (HK host) as a second probe base
+- identity journald ReadOnlySQLTransactionError watcher (needs log shipping)
