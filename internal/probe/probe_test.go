@@ -732,3 +732,29 @@ func TestRunRoundIncludesHTTPChecks(t *testing.T) {
 		t.Error("configured HTTP checks must run in the round")
 	}
 }
+
+func TestDriftChecksWatchSemantics(t *testing.T) {
+	st := probe.Store{} // no Query: all loads fail-visible paths return nil rows
+	w := probe.DriftWatch{Hosts: []string{"cn"}, MaxAge: 30 * time.Minute}
+	// With no store, LoadLastDrift returns nil,nil → missing-report FAIL.
+	res := probe.DriftChecks(context.Background(), st, w)
+	if len(res) != 1 || res[0].OK {
+		t.Fatalf("missing report must FAIL: %+v", res)
+	}
+	if !strings.HasPrefix(res[0].Name, "drift:cn") {
+		t.Fatalf("name wrong: %s", res[0].Name)
+	}
+}
+
+func TestLoadConfigDriftWatch(t *testing.T) {
+	t.Setenv("FUSION_OPS_DRIFT_WATCH", "cn,hk")
+	cfg := probe.LoadConfig()
+	if cfg.DriftWatch == nil || len(cfg.DriftWatch.Hosts) != 2 || cfg.DriftWatch.MaxAge != 30*time.Minute {
+		t.Fatalf("drift watch config wrong: %+v", cfg.DriftWatch)
+	}
+	t.Setenv("FUSION_OPS_DRIFT_MAX_AGE", "10m")
+	cfg = probe.LoadConfig()
+	if cfg.DriftWatch.MaxAge != 10*time.Minute {
+		t.Fatalf("max age override wrong: %s", cfg.DriftWatch.MaxAge)
+	}
+}

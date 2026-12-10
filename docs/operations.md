@@ -206,6 +206,19 @@ launchctl bootstrap gui/501 ~/Library/LaunchAgents/com.fusion.ops-clean.plist
 First run is a manual `-dry-run`; review candidates (all decision rows also
 land in `~/.fusion-ops/logs/clean.log`) before flipping `dry_run` to false.
 
+
+Real deletion automation (issue #36, shipped 2026-12-10): the daily
+04:10 pass writes the reviewed plan manifest; a second timer
+(`fusion-ops-clean-confirm.timer`, 04:40) runs `-confirm`, which deletes
+exactly the intersection of the reviewed plan and the fresh candidate
+set (candidates that appeared after the review are audited `kept` —
+never deleted; live files that changed size no longer block the run
+because the plan hash covers paths only). Both units run as root
+(root-owned service logs/caches were previously undeletable, issue #36).
+Excludes also cover served UI bundles (`vendor/`, `web/dist/`,
+`internal/admin/ui/dist/`) and gateway runtime state
+(`~/.fusion-gateway/data/`).
+
 ## Partitioning trigger point (issue #2 req 4)
 
 `ops_events` stays unpartitioned until it exceeds ~50M rows. At that point:
@@ -403,6 +416,32 @@ gaps (issue #37/#38, CN host):
 - `office-home=/office@307` — SSR page + identity session path alive
 - `office-models=/api/office/models@401` — route + DB reachable, auth-gated
 - `benchmarks=/api/benchmarks?limit=1@200~data` — JSON body sanity
+
+### Host drift checks (issue #38 items 3-7)
+
+`cmd/fusion-ops-drift` runs local checks on each host and writes one
+`drift_report` row (source=`ops`) per run; the Mac probe
+(`FUSION_OPS_DRIFT_WATCH=cn,hk`, `FUSION_OPS_DRIFT_MAX_AGE=45m`) FAILs
+`drift:<host>` on a missing/stale/failed report. Checks are env-driven
+(EnvironmentFile), each optional:
+
+- `FUSION_OPS_DRIFT_PORTS` — TCP dial `127.0.0.1:<port>` (tunnel/gateway/ntfy listeners)
+- `FUSION_OPS_DRIFT_NGINX_LOCATIONS` — `nginx -T` must contain each `location`
+- `FUSION_OPS_DRIFT_ENV_SERVICE` + `FUSION_OPS_DRIFT_ENV_REQUIRED` — required vars present in `/proc/<MainPID>/environ` (catches systemd silently ignoring malformed drop-in lines, #37 §5)
+- `FUSION_OPS_DRIFT_GATEWAY_CONFIG` + `ALLOWED_SERVICE` + `ALLOWED_MODELS` — the named api_keys entry's allowlist must equal the expected set exactly (user ruling: `site-bff` = `[glm-5]`)
+- `FUSION_OPS_DRIFT_SQLITE_DB` + `SQLITE_TABLES` — `sqlite3 sqlite_master` vs the table list from `fusion-site/src/db/schema.ts` (caught the CN `link_bind_codes` drift on first prod run)
+- `FUSION_OPS_DRIFT_JOURNAL_UNIT/WINDOW/PATTERNS` — journalctl error patterns (`SqliteError`, `no such table`, `invalid ELF`)
+- `FUSION_OPS_DRIFT_SERVICES_INACTIVE` — services that must never run again (`pgpool2` on CN)
+
+Deployment (2026-12-10): both hosts run 15-min timers. HK (fusion-vps):
+`/opt/fusion-ops/bin/fusion-ops-drift` + `/opt/fusion-ops/env/drift.env`
+(repo units `deploy/fusion-ops-drift.{service,timer}`); DSN uses the
+INSERT-only `fusion_ops_drift` role on the local PG. CN (tx-sh):
+`/usr/local/bin/fusion-ops-drift` + `/etc/fusion-ops-drift/drift.env`;
+DSN rides the CN→HK tunnel's `-L 127.0.0.1:15432 → HK PG 5432` forward,
+same role. Full env name sets differ between hosts by design (different
+deploy surfaces), so cross-host parity is enforced by giving both hosts
+the SAME `ENV_REQUIRED` list rather than by set equality.
 
 ### Login-chain watching, push heartbeats, host metrics (issue #35, phase 2)
 

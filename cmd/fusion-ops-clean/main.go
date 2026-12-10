@@ -123,7 +123,7 @@ func main() {
 			slog.Error("plan manifest unreadable", "path", *planPath, "error", err)
 			os.Exit(1)
 		}
-		res, err := clean.ConfirmApply(ctx, policy, auditFn, plan.Hash)
+		res, err := clean.ConfirmApply(ctx, policy, auditFn, plan)
 		if err != nil {
 			slog.Error("confirm refused", "error", err)
 			os.Exit(1)

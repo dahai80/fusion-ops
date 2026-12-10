@@ -4,6 +4,9 @@ After=network.target
 
 [Service]
 Type=oneshot
-User=ops
+# Runs as root: candidates include root-owned service logs/caches that the
+# ops user cannot remove (issue #36). Deletion safety comes from the
+# reviewed-plan allowlist + quarantine, not from the service user.
+User=root
 EnvironmentFile=/opt/fusion-ops/env/fusion-ops.env
 ExecStart=/opt/fusion-ops/bin/fusion-ops-clean -config=/opt/fusion-ops/env/clean-config.json

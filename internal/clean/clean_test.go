@@ -98,7 +98,7 @@ func TestCleanTwoStageConfirmDeletes(t *testing.T) {
 	}
 
 	// Stage 2: confirm with the reviewed hash — candidate moves to quarantine.
-	res2, err := clean.ConfirmApply(context.Background(), p, audit, plan.Hash)
+	res2, err := clean.ConfirmApply(context.Background(), p, audit, plan)
 	if err != nil {
 		t.Fatalf("confirm apply: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestCleanTwoStageConfirmDeletes(t *testing.T) {
 	}
 }
 
-func TestCleanConfirmHashMismatchRefuses(t *testing.T) {
+func TestCleanConfirmIgnoresNewCandidates(t *testing.T) {
 	root := t.TempDir()
 	old := time.Now().Add(-10 * 24 * time.Hour)
 	writeTree(t, root, map[string]string{"a/old.log": "stale"}, old)
@@ -151,9 +151,32 @@ func TestCleanConfirmHashMismatchRefuses(t *testing.T) {
 	// Workspace changed after review: a new candidate appears.
 	writeTree(t, root, map[string]string{"b/newer.log": "also stale"}, old.Add(-time.Hour))
 
-	_, err := clean.ConfirmApply(context.Background(), p, func(clean.Action, string) {}, plan.Hash)
+	res, err := clean.ConfirmApply(context.Background(), p, func(clean.Action, string) {}, plan)
+	if err != nil {
+		t.Fatalf("confirm must proceed on the reviewed allowlist: %v", err)
+	}
+	if len(res.Deleted) != 1 || res.Deleted[0].Path != filepath.Join(root, "a/old.log") {
+		t.Fatalf("only reviewed paths may be deleted: %+v", res.Deleted)
+	}
+	if _, serr := os.Stat(filepath.Join(root, "b/newer.log")); serr != nil {
+		t.Fatalf("unreviewed candidate must survive: %v", serr)
+	}
+}
+
+func TestCleanConfirmStalePlanRefuses(t *testing.T) {
+	root := t.TempDir()
+	old := time.Now().Add(-10 * 24 * time.Hour)
+	writeTree(t, root, map[string]string{"a/old.log": "stale"}, old)
+
+	p := clean.DefaultPolicy()
+	p.Roots = []string{root}
+	p.DryRun = false
+	plan, _ := clean.PlanRun(context.Background(), p, func(clean.Action, string) {})
+	plan.GeneratedAt = time.Now().Add(-25 * time.Hour)
+
+	_, err := clean.ConfirmApply(context.Background(), p, func(clean.Action, string) {}, plan)
 	if err == nil {
-		t.Fatal("hash mismatch must refuse deletion")
+		t.Fatal("stale plan must refuse deletion")
 	}
 	if _, serr := os.Stat(filepath.Join(root, "a/old.log")); serr != nil {
 		t.Fatalf("refused run must not delete: %v", serr)
@@ -210,7 +233,7 @@ func TestCleanQuarantinePurgeExpired(t *testing.T) {
 	// Fresh batch survives.
 	writeTree(t, root, map[string]string{"b/new.log": "stale"}, old)
 	plan, _ := clean.PlanRun(context.Background(), p, audit)
-	if _, err := clean.ConfirmApply(context.Background(), p, audit, plan.Hash); err != nil {
+	if _, err := clean.ConfirmApply(context.Background(), p, audit, plan); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	batches, _ := os.ReadDir(p.QuarantineDir)
@@ -303,7 +326,7 @@ func TestCleanBudgetCapStopsDeletion(t *testing.T) {
 		if decision == "kept" {
 			kept = append(kept, a.Path)
 		}
-	}, plan.Hash)
+	}, plan)
 	if err != nil {
 		t.Fatalf("confirm apply: %v", err)
 	}

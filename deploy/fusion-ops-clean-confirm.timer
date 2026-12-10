@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily fusion-ops cleanup confirm (after the 04:10 plan pass)
+
+[Timer]
+OnCalendar=*-*-* 04:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

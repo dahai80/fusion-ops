@@ -1,0 +1,12 @@
+[Unit]
+Description=Fusion Ops cleanup confirm pass (deletes the reviewed plan, issue #36)
+After=network.target
+
+[Service]
+Type=oneshot
+# Root for the same reason as fusion-ops-clean.service. Confirm deletes
+# only paths present in the plan written by the 04:10 pass AND still
+# candidates now (intersection semantics, issue #17/#36).
+User=root
+EnvironmentFile=/opt/fusion-ops/env/fusion-ops.env
+ExecStart=/opt/fusion-ops/bin/fusion-ops-clean -config=/opt/fusion-ops/env/clean-config.json -plan=/opt/fusion-ops/run/clean-plan.json -confirm

@@ -157,9 +157,12 @@ func matchesGlob(rel string, entry string) bool {
 }
 
 // Plan is the first-stage output of the two-stage confirmation flow
-// (issue #17): the full candidate set plus a sha256 over it. Real
-// deletion only happens in a second invocation whose re-scanned
-// candidate set hashes to the same value.
+// (issue #17): the full candidate set plus a sha256 over the reviewed
+// paths. The plan acts as an allowlist: confirm deletes only paths that
+// were reviewed AND are still candidates now. Live files (growing logs,
+// regenerated caches) change size between plan and confirm, so the hash
+// covers paths only — never sizes — and new or vanished candidates never
+// block or extend the confirmed batch.
 type Plan struct {
 	Hash        string    `json:"hash"`
 	GeneratedAt time.Time `json:"generated_at"`
@@ -203,7 +206,7 @@ func PlanRun(ctx context.Context, p Policy, audit func(Action, string)) (Plan, R
 	for _, c := range candidates {
 		res.DeletedBytes += c.Bytes
 		res.Deleted = append(res.Deleted, Action{Path: c.Path, Bytes: c.Bytes, Reason: reason})
-		fmt.Fprintf(h, "%s\t%d\n", c.Path, c.Bytes)
+		fmt.Fprintf(h, "%s\n", c.Path)
 	}
 	plan.TotalBytes = res.DeletedBytes
 	plan.Hash = fmt.Sprintf("%x", h.Sum(nil))
@@ -226,29 +229,29 @@ type QuarantineTerm struct {
 }
 
 // ConfirmApply is the second stage (issue #17): the workspace is re-scanned
-// and the candidate set hashed again. On a hash match candidates are moved
-// into the quarantine dir (recoverable for QuarantineDays, purged by later
-// runs), not deleted outright; any change (files added, removed, resized)
-// invalidates the plan and the run refuses — re-plan and re-review.
-func ConfirmApply(ctx context.Context, p Policy, audit func(Action, string), wantHash string) (Result, error) {
+// and only paths present in BOTH the reviewed plan and the fresh candidate
+// set are deleted (quarantined when possible). Candidates that appeared
+// after the review are audited as kept — never deleted; reviewed paths that
+// vanished are simply skipped. Plans older than 24h are refused so a stale
+// allowlist cannot linger.
+func ConfirmApply(ctx context.Context, p Policy, audit func(Action, string), plan Plan) (Result, error) {
 	if p.DryRun {
 		return Result{}, fmt.Errorf("confirm apply requires dry_run=false in the policy")
 	}
-	if wantHash == "" {
-		return Result{}, fmt.Errorf("confirm apply requires a reviewed plan hash")
+	if len(plan.Candidates) == 0 {
+		return Result{}, fmt.Errorf("confirm apply requires a reviewed plan with candidates")
+	}
+	if time.Since(plan.GeneratedAt) > 24*time.Hour {
+		return Result{}, fmt.Errorf("reviewed plan is stale (generated %s): re-run to regenerate the plan", plan.GeneratedAt.Format(time.RFC3339))
+	}
+	want := make(map[string]struct{}, len(plan.Candidates))
+	for _, c := range plan.Candidates {
+		want[c.Path] = struct{}{}
 	}
 	PurgeQuarantine(ctx, p, audit)
 
 	res := Result{DryRun: false}
 	candidates, res := scanRoots(ctx, p, audit, "")
-
-	h := sha256.New()
-	for _, c := range candidates {
-		fmt.Fprintf(h, "%s\t%d\n", c.Path, c.Bytes)
-	}
-	if got := fmt.Sprintf("%x", h.Sum(nil)); got != wantHash {
-		return Result{}, fmt.Errorf("candidate set changed since plan (hash %s != %s): re-run to regenerate the plan", got, wantHash)
-	}
 
 	var batchDir string
 	var manifest QuarantineManifest
@@ -263,6 +266,11 @@ func ConfirmApply(ctx context.Context, p Policy, audit func(Action, string), wan
 
 	budget := int64(p.MaxDeleteMB) << 20
 	for _, c := range candidates {
+		if _, reviewed := want[c.Path]; !reviewed {
+			res.Kept = append(res.Kept, Action{Path: c.Path, Bytes: c.Bytes, Reason: "not in reviewed plan"})
+			audit(Action{Path: c.Path, Bytes: c.Bytes, Reason: "not in reviewed plan"}, "kept")
+			continue
+		}
 		if res.DeletedBytes+c.Bytes > budget {
 			res.Kept = append(res.Kept, Action{Path: c.Path, Bytes: c.Bytes, Reason: "budget exceeded"})
 			audit(Action{Path: c.Path, Bytes: c.Bytes, Reason: "budget exceeded"}, "kept")

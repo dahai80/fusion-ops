@@ -46,6 +46,7 @@ type Config struct {
 	PushTargets    []PushTarget // watched push heartbeats (issue #35)
 	Host           *HostWatch   // host resource thresholds; nil = host checks disabled (issue #35)
 	HTTPChecks     []HTTPCheck  // operator-configured HTTP checks (issue #38)
+	DriftWatch     *DriftWatch  // drift_report watching; nil = disabled (issue #38 items 3-7)
 	Resolver       func(ctx context.Context, host string) ([]string, error)
 }
 
@@ -685,6 +686,18 @@ func LoadConfig() Config {
 			cfg.PushTargets = targets
 		}
 	}
+	if w := os.Getenv("FUSION_OPS_DRIFT_WATCH"); w != "" {
+		hosts := splitCSVEnv(w)
+		if len(hosts) > 0 {
+			maxAge := 30 * time.Minute
+			if v := os.Getenv("FUSION_OPS_DRIFT_MAX_AGE"); v != "" {
+				if d, err := time.ParseDuration(v); err == nil && d > 0 {
+					maxAge = d
+				}
+			}
+			cfg.DriftWatch = &DriftWatch{Hosts: hosts, MaxAge: maxAge}
+		}
+	}
 	if os.Getenv("FUSION_OPS_HOST_WATCH") == "1" {
 		hw := HostWatch{
 			DiskMinFreeGB:  10,
@@ -976,4 +989,107 @@ func ParseHTTPChecks(s, base string) ([]HTTPCheck, error) {
 		checks = append(checks, hc)
 	}
 	return checks, nil
+}
+
+// DriftWatch configures the drift_report watching (issue #38 items 3-7):
+// the Mac probe checks that each listed host keeps reporting fresh
+// drift_report rows (source='ops') and that every reported check passed.
+type DriftWatch struct {
+	Hosts  []string
+	MaxAge time.Duration
+}
+
+// driftReport mirrors the ops_events payload written by
+// cmd/fusion-ops-drift on each monitored host.
+type driftReport struct {
+	Host   string `json:"host"`
+	TS     string `json:"ts"`
+	OK     bool   `json:"ok"`
+	Checks []struct {
+		Name   string `json:"name"`
+		OK     bool   `json:"ok"`
+		Detail string `json:"detail"`
+	} `json:"checks"`
+	EnvNames []string `json:"env_names"`
+}
+
+// LoadLastDrift returns the newest drift_report payload for one host.
+func (s Store) LoadLastDrift(ctx context.Context, host string) (*driftReport, error) {
+	rows, err := s.queryStrings(ctx, `
+		SELECT payload FROM ops_events
+		WHERE event_type = 'drift_report' AND source = 'ops'
+		  AND payload->>'host' = $1
+		ORDER BY id DESC LIMIT 1`, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var r driftReport
+	if err := json.Unmarshal([]byte(rows[0]), &r); err != nil {
+		return nil, fmt.Errorf("drift payload unparsable: %w", err)
+	}
+	return &r, nil
+}
+
+// DriftChecks turns each watched host's latest drift_report into a probe
+// result (name "drift:<host>"): missing/stale/unparsable/failed reports
+// FAIL. Cross-host env parity is enforced by giving every host the same
+// FUSION_OPS_DRIFT_ENV_REQUIRED list in its checker config — full env name
+// sets differ between hosts by design (different deploy surfaces).
+func DriftChecks(ctx context.Context, st Store, w DriftWatch) []Result {
+	results := make([]Result, 0, len(w.Hosts)+1)
+	for _, host := range w.Hosts {
+		r := Result{Name: "drift:" + host, TS: now()}
+		rep, err := st.LoadLastDrift(ctx, host)
+		if err != nil {
+			r.Detail = "drift report unparsable for " + host + ": " + err.Error()
+			results = append(results, r)
+			continue
+		}
+		if rep == nil {
+			r.Detail = "no drift_report row from " + host + " yet (checker down?)"
+			results = append(results, r)
+			continue
+		}
+		ts, perr := time.Parse(time.RFC3339, rep.TS)
+		if perr != nil {
+			r.Detail = "drift report timestamp unparsable for " + host + ": " + rep.TS
+			results = append(results, r)
+			continue
+		}
+		if age := time.Since(ts); age > w.MaxAge {
+			r.Detail = fmt.Sprintf("drift report stale from %s: last %s ago (max %s)", host, age.Truncate(time.Second), w.MaxAge)
+			results = append(results, r)
+			continue
+		}
+		if !rep.OK {
+			var failed []string
+			for _, c := range rep.Checks {
+				if !c.OK {
+					failed = append(failed, c.Name+" ("+c.Detail+")")
+				}
+			}
+			r.Detail = "drift checks failed on " + host + ": " + strings.Join(failed, "; ")
+			results = append(results, r)
+			continue
+		}
+		r.OK = true
+		r.Detail = fmt.Sprintf("drift ok on %s: %d checks passed", host, len(rep.Checks))
+		results = append(results, r)
+	}
+	return results
+}
+
+// splitCSVEnv splits a comma-separated env value into trimmed non-empty
+// parts.
+func splitCSVEnv(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
