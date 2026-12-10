@@ -431,7 +431,10 @@ gaps (issue #37/#38, CN host):
 - `FUSION_OPS_DRIFT_GATEWAY_CONFIG` + `ALLOWED_SERVICE` + `ALLOWED_MODELS` — the named api_keys entry's allowlist must equal the expected set exactly (user ruling: `site-bff` = `[glm-5]`)
 - `FUSION_OPS_DRIFT_SQLITE_DB` + `SQLITE_TABLES` — `sqlite3 sqlite_master` vs the table list from `fusion-site/src/db/schema.ts` (caught the CN `link_bind_codes` drift on first prod run)
 - `FUSION_OPS_DRIFT_JOURNAL_UNIT/WINDOW/PATTERNS` — journalctl error patterns (`SqliteError`, `no such table`, `invalid ELF`)
-- `FUSION_OPS_DRIFT_SERVICES_INACTIVE` — services that must never run again (`pgpool2` on CN)
+- `FUSION_OPS_DRIFT_JOURNAL_SPECS` — multi-unit variant, `unit:pat1,pat2;unit2:pat` (CN: `bench-site` + `fusion-identity` `ReadOnlySQLTransactionError`)
+- `FUSION_OPS_DRIFT_SERVICES_INACTIVE` — services that must never run again (`pgpool2` + leftover `fusion-ops` on CN)
+- `FUSION_OPS_DRIFT_NTFY_URL` + `NTFY_TOKEN` + `NTFY_ROUNDTRIP_TOPIC` — ntfy publish+consume round-trip on a topic-scoped token (HK, topic `factory-sf-smoke-19844`); proves the alert pipeline can both publish and read back
+- `FUSION_OPS_DRIFT_KEY_HASH_ENV_SERVICE` + `KEY_HASH_ENV_VAR` — the env var inside the named service process must equal the gateway `site-bff` key in raw or sha256 form (CN: bench-site `FUSION_FEEDBACK_GATEWAY_KEY`); neither value is ever logged. This replaces the authenticated `/api/office/models` probe idea: the endpoint needs an identity user session (site-bff key alone gets 401), so the key-drift root cause (#37 §5) is covered by the hash-pair comparison instead
 
 Deployment (2026-12-10): both hosts run 15-min timers. HK (fusion-vps):
 `/opt/fusion-ops/bin/fusion-ops-drift` + `/opt/fusion-ops/env/drift.env`
@@ -442,6 +445,13 @@ DSN rides the CN→HK tunnel's `-L 127.0.0.1:15432 → HK PG 5432` forward,
 same role. Full env name sets differ between hosts by design (different
 deploy surfaces), so cross-host parity is enforced by giving both hosts
 the SAME `ENV_REQUIRED` list rather than by set equality.
+
+Second blackbox probe instance (Mac): `com.fusion.ops-probe-bench`
+launchd daemon watches `https://bench.dpdns.org` (`~/.fusion-ops/env-probe-bench`
+600: `FUSION_OPS_PROBE_PREFIX=bench` prefixes every result name — `bench:site:/`,
+`bench:tls`, ... — so the two probe instances never collide in
+`health_probe`/ops_events verdict seeding; inherited check groups are
+explicitly blanked).
 
 ### Login-chain watching, push heartbeats, host metrics (issue #35, phase 2)
 

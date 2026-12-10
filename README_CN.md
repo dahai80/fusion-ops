@@ -13,7 +13,7 @@ Fusion 飞轮的运营数据仓库（architecture/fusion-flywheel-1119.md）：�
 | `cmd/fusion-broker` | fusion-link 设备 broker（issue #10）：nginx `/link/` 后的 WSS 端点，`fusion_ops` 中的设备注册表 + 24h 任务邮箱，Prometheus 指标在 `:11401` |
 | `cmd/fusion-ops-clean` | 计划垃圾/日志清扫（issue #15）：glob 策略 + 年龄下限 + 单次运行大小预算，默认 dry-run，每个决定都审计进 `cleanup_audit`；绝不触碰 git 跟踪文件。两阶段确认（issue #17）：实删必须先审 plan 清单（`-confirm` 且候选集指纹一致），确认后的文件先进 7 天隔离区、到期才真删；模型权重（`checkpoints/`、`*.safetensors`、`*.gguf`、`*.ckpt`、`*.pt`、`*.pth`）永不进候选。VPS timer 04:10（`/opt/fusion-ops`）；Mac launchd 10:00（`~/fusion`，见 docs/operations.md） |
 | `cmd/fusion-ops-report` | 运营报告生成器（issue #24）：按已认可模板从真实运营数据生成日报/周报/月报，写入 `ops_reports`（按 kind+period 幂等 upsert）；VPS timer 07:30 跑 `-kind=auto`（每天日报、周一出周报、每月 1 号出月报）。读取走 `GET /api/reports` / `GET /api/reports/{id}`——web-shell 报告页面消费（web-shell#206）；`kind` 同时接受 `business-daily/weekly/monthly`（issue #29，web-shell#208——workspace 经营报告生成器直接入库，无写接口） |
-| `cmd/fusion-ops-drift` | 主机漂移检查器（issue #38 items 3-7）：隧道监听、nginx 路由覆盖、bench-site 进程环境必需变量、网关 `site-bff` 模型白名单（按服务作用域解析 yaml）、SQLite schema 与期望表清单比对、journal 错误模式、必须保持 inactive 的服务。每次运行写一行 `drift_report`（source=`ops`）供 Mac 探针监视（`FUSION_OPS_DRIFT_WATCH`）；双主机 15 分钟 timer |
+| `cmd/fusion-ops-drift` | 主机漂移检查器（issue #38 items 3-7）：隧道监听、nginx 路由覆盖、bench-site 进程环境必需变量、网关 `site-bff` 模型白名单（按服务作用域解析 yaml）、SQLite schema 与期望表清单比对、journal 错误模式（单单元变量或多单元 `JOURNAL_SPECS`）、必须保持 inactive 的服务、ntfy 发布+消费回环、办公端 key 哈希对检查。每次运行写一行 `drift_report`（source=`ops`）供 Mac 探针监视（`FUSION_OPS_DRIFT_WATCH`）；双主机 15 分钟 timer每次运行写一行 `drift_report`（source=`ops`）供 Mac 探针监视（`FUSION_OPS_DRIFT_WATCH`）；双主机 15 分钟 timer |
 | `cmd/fusion-ops-mailbox` | 支持邮箱采集（issue #23）：IMAP 轮询 `support@fusion-mlx.cn`（15 分钟一次，VPS timer）写入 `support_tickets`——Message-ID 去重、In-Reply-To 串线程、规则打标（spam/abuse/sales/bug；自动化通知邮件按 List-Id/Auto-Submitted/Precedence + noreply 发件人启发式打 `notification` 标，issue #28）、附件只记元数据。控制台 API：`GET /api/tickets`、`POST /api/tickets/{id}/status`（new→replied→closed，回复仍由人工发出）、`GET /api/tickets/summary` 汇入日报 |
 
 ## 黑盒站点健康探测（issue #4）
@@ -37,6 +37,7 @@ FUSION_OPS_EXPECTED_SITE_IP=... go run ./cmd/fusion-ops-probe -once            #
 | `FUSION_OPS_PUSH_WATCH` | 未设置（监控关闭） | 逗号分隔的 `name:timeout` push 心跳监控（如 `nightly:30m`）；心跳缺失/过期/报 down 会 FAIL 并走既有去抖告警管线 — issue #35 |
 | `FUSION_OPS_HOST_WATCH` | `0`（关闭） | `1` = 监控 API server 上报的 VPS 主机指标行：磁盘（最小剩余 GB / 最大使用率）、内存、CPU；阈值可经 `FUSION_OPS_HOST_DISK_MIN_GB`（10）、`FUSION_OPS_HOST_DISK_MAX_PCT`（85）、`FUSION_OPS_HOST_MEM_MAX_PCT`（90）、`FUSION_OPS_HOST_CPU_MAX_PCT`（90）、`FUSION_OPS_HOST_MAX_AGE`（15m）覆盖 — issue #35 |
 | `FUSION_OPS_DRIFT_WATCH` | 未设（关） | 监视这些主机的 `drift_report` 行（如 `cn,hk`）；缺失/过期/失败均 FAIL；`FUSION_OPS_DRIFT_MAX_AGE`（45m）限制报告时效 — issue #38 |
+| `FUSION_OPS_PROBE_PREFIX` | _（空）_ | 给所有探针结果名加前缀（`bench:site:/`），同主机第二探针实例的判定数据互不串扰 — issue #38 |
 | `FUSION_OPS_EXPECTED_SITE_IP` | 未设置（跳过 DNS 探测） | DNS 检查用的期望 VPS IP |
 | `FUSION_OPS_PROBE_INTERVAL` | `5m` | 守护进程节奏 |
 | `FUSION_OPS_ALERT_WEBHOOK` | 未设置（仅记日志） | 告警 payload 的 POST 目标（ingest 契约 body；生产：fusion-sv `:9100/api/v1/alerts/ingest`） |
@@ -143,7 +144,7 @@ go run ./cmd/fusion-broker
 | `FUSION_OPS_SHELL_KEY_FILE` | `~/.fusion-ops/web_module_key` | 网关签发的 fm- 模块密钥存储（0600，来自注册响应） |
 | `FUSION_OPS_PUSH_TOKENS` | _（空）_ | Push 心跳 token，逗号分隔的 `token:name` 对（用 `openssl rand -hex 16` 生成）；重启生效 — issue #35 |
 | `FUSION_OPS_HOST_METRICS` | `1` | `0` 关闭 API server 的主机自报（磁盘/内存/CPU 每 5 分钟写入 `ops_events`，source=`ops`）；`FUSION_OPS_HOST_DISK_PATHS` 追加 statfs 路径（默认 `/`）— issue #35 |
-| `FUSION_OPS_DRIFT_*` | _（空）_ | 主机漂移检查配置（`fusion-ops-drift` 经 EnvironmentFile 读取，issue #38）：`HOST`、`PORTS`、`NGINX_LOCATIONS`、`ENV_SERVICE`+`ENV_REQUIRED`、`GATEWAY_CONFIG`+`ALLOWED_SERVICE`+`ALLOWED_MODELS`、`SQLITE_DB`+`SQLITE_TABLES`、`JOURNAL_UNIT`+`JOURNAL_WINDOW`+`JOURNAL_PATTERNS`、`SERVICES_INACTIVE` |
+| `FUSION_OPS_DRIFT_*` | _（空）_ | 主机漂移检查配置（`fusion-ops-drift` 经 EnvironmentFile 读取，issue #38）：`HOST`、`PORTS`、`NGINX_LOCATIONS`、`ENV_SERVICE`+`ENV_REQUIRED`、`GATEWAY_CONFIG`+`ALLOWED_SERVICE`+`ALLOWED_MODELS`、`SQLITE_DB`+`SQLITE_TABLES`、`JOURNAL_UNIT`+`JOURNAL_WINDOW`+`JOURNAL_PATTERNS` 或 `JOURNAL_SPECS`（`unit:pat1,pat2;...`）、`SERVICES_INACTIVE`、`NTFY_URL`+`NTFY_TOKEN`+`NTFY_ROUNDTRIP_TOPIC`、`KEY_HASH_ENV_SERVICE`+`KEY_HASH_ENV_VAR`（服务进程环境值须等于网关 key，raw 或 sha256 均可；值永不落日志） |
 
 ## 开发
 

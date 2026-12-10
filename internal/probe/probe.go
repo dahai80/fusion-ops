@@ -47,7 +47,10 @@ type Config struct {
 	Host           *HostWatch   // host resource thresholds; nil = host checks disabled (issue #35)
 	HTTPChecks     []HTTPCheck  // operator-configured HTTP checks (issue #38)
 	DriftWatch     *DriftWatch  // drift_report watching; nil = disabled (issue #38 items 3-7)
-	Resolver       func(ctx context.Context, host string) ([]string, error)
+	// Prefix is prepended to every result name so a second probe instance
+	// on the same host (e.g. bench.dpdns.org) writes non-colliding rows.
+	Prefix   string
+	Resolver func(ctx context.Context, host string) ([]string, error)
 }
 
 // PushTarget is one watched push heartbeat: the API-side name
@@ -128,6 +131,14 @@ func RunRound(cfg Config, client *http.Client) (results []Result, counted bool) 
 	ctx := context.Background()
 	host := hostOf(cfg.SiteBase)
 	results = []Result{}
+	defer func() {
+		if cfg.Prefix == "" {
+			return
+		}
+		for i := range results {
+			results[i].Name = cfg.Prefix + ":" + results[i].Name
+		}
+	}()
 	for _, p := range cfg.paths() {
 		results = append(results, CheckHTTPSpec(ctx, client, HTTPCheck{
 			URL:           cfg.SiteBase + p,
@@ -656,6 +667,7 @@ func LoadConfig() Config {
 		AlertWebhook:   os.Getenv("FUSION_OPS_ALERT_WEBHOOK"),
 		AlertPushURL:   os.Getenv("FUSION_OPS_ALERT_PUSH_URL"),
 		AlertPushToken: os.Getenv("FUSION_OPS_ALERT_PUSH_TOKEN"),
+		Prefix:         os.Getenv("FUSION_OPS_PROBE_PREFIX"),
 	}
 	if cfg.SiteBase == "" {
 		cfg.SiteBase = "https://fusion-mlx.cn"

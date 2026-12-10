@@ -2,10 +2,15 @@ package drift
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -180,5 +185,86 @@ func TestAllowedModelsCheckServiceScoped(t *testing.T) {
 	}
 	if c := allowedModelsCheck(cfgPath, "office-bff", []string{"glm-5"}); c.OK {
 		t.Fatal("office-bff drift must fail")
+	}
+}
+
+func TestSplitSpecs(t *testing.T) {
+	got := splitSpecs("bench-site:SqliteError,no such table; fusion-identity:ReadOnlySQLTransactionError")
+	want := []string{"bench-site:SqliteError,no such table", "fusion-identity:ReadOnlySQLTransactionError"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if splitSpecs("") != nil {
+		t.Fatal("empty spec list should be nil")
+	}
+}
+
+func TestParseServiceKey(t *testing.T) {
+	conf := `
+auth:
+  api_keys:
+    - name: site-bff
+      key: sk-bff-secret
+      allowed_models:
+        - m1
+        - m2
+    - name: other
+      key: sk-other
+`
+	got := parseServiceKey(conf, "site-bff")
+	if got != "sk-bff-secret" {
+		t.Fatalf("got %q, want sk-bff-secret", got)
+	}
+	if parseServiceKey(conf, "missing") != "" {
+		t.Fatal("missing service should return empty")
+	}
+}
+
+func TestKeyHashPairCheckDrift(t *testing.T) {
+	conf := t.TempDir() + "/gw.yaml"
+	os.WriteFile(conf, []byte("api_keys:\n  - name: site-bff\n    key: sk-right\n"), 0o600)
+	// Darwin-safe: cannot read /proc, so only the config-miss paths and the
+	// happy-path key extraction are covered here; the env comparison uses
+	// the same boolean logic in prod.
+	c := keyHashPairCheck(conf, "site-bff", "bench-site", "FUSION_FEEDBACK_GATEWAY_KEY")
+	if c.OK {
+		t.Fatalf("expected failure without runnable service, got %+v", c)
+	}
+	if parseServiceKey("api_keys:\n  - name: site-bff\n    key: sk-right\n", "site-bff") != "sk-right" {
+		t.Fatal("key extraction broken")
+	}
+}
+
+func TestNtfyRoundtripCheck(t *testing.T) {
+	var mu sync.Mutex
+	published := ""
+	mux := http.NewServeMux()
+	mux.HandleFunc("/rt-topic", func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		published = string(b)
+		mu.Unlock()
+		w.WriteHeader(200)
+	})
+	mux.HandleFunc("/rt-topic/json", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		p := published
+		mu.Unlock()
+		msg, _ := json.Marshal(map[string]string{"event": "message", "message": p})
+		w.Write([]byte(string(msg) + "\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := ntfyRoundtripCheck(context.Background(), srv.URL, "", "rt-topic")
+	if !c.OK {
+		t.Fatalf("roundtrip should pass, got %+v", c)
+	}
+	// missing message case: publish succeeds but consume returns unrelated body
+	mux.HandleFunc("/broken/json", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"event":"message","message":"unrelated"}` + "\n"))
+	})
+	c = ntfyRoundtripCheck(context.Background(), srv.URL, "", "broken")
+	if c.OK {
+		t.Fatal("unrelated consume should fail the check")
 	}
 }
