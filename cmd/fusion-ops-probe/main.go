@@ -163,6 +163,9 @@ func runRound(cfg probe.Config, client *http.Client, st probe.Store) {
 	if cfg.Host != nil {
 		results = append(results, probe.HostChecks(ctx, st, *cfg.Host)...)
 	}
+	if cfg.DriftWatch != nil {
+		results = append(results, probe.DriftChecks(ctx, st, *cfg.DriftWatch)...)
+	}
 	for _, r := range results {
 		slog.Info("probe result", "probe", r.Name, "ok", r.OK, "latency_ms", r.LatencyMS, "detail", r.Detail)
 	}

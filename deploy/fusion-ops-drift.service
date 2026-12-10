@@ -1,0 +1,9 @@
+[Unit]
+Description=Fusion Ops host drift checks (issue #38 items 3-7)
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/opt/fusion-ops/env/drift.env
+ExecStart=/opt/fusion-ops/bin/fusion-ops-drift
