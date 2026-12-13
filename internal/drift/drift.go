@@ -360,6 +360,15 @@ func journalCheck(ctx context.Context, unit, window string, patterns []string) C
 	if window == "" {
 		window = "1h"
 	}
+	// A mistyped or removed unit would otherwise pass silently: journalctl
+	// exits 0 with no output for a unit that does not exist. Verify the
+	// unit is actually loadable before scanning its logs (systemctl missing
+	// — e.g. dev macOS — falls through to the journalctl path below).
+	if load, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "LoadState", "--", unit).Output(); err == nil {
+		if strings.TrimSpace(string(load)) == "LoadState=not-found" {
+			return Check{Name: name, OK: false, Detail: "unit not found (LoadState=not-found)"}
+		}
+	}
 	cmdArgs := []string{"--quiet", "-u", unit, "--since", "-" + window, "--no-pager"}
 	out, err := exec.CommandContext(ctx, "journalctl", cmdArgs...).Output()
 	if err != nil {
