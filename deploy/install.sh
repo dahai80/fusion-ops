@@ -3,6 +3,9 @@
 # Runs as root on the VPS after deploy-vps.sh staged files into
 # /tmp/fusion-ops-deploy. Idempotent: re-running upgrades binaries and
 # units in place; the env file is never overwritten.
+# WARNING: VPS (HK) only — NEVER run on CN (tx-sh). The units here use
+# HK paths (/opt/fusion-ops/...); CN's drift unit uses /usr/local/bin +
+# /etc/fusion-ops-drift/ and installing this would break it.
 set -euo pipefail
 
 STAGE=/tmp/fusion-ops-deploy
