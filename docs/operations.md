@@ -329,11 +329,25 @@ within minutes). Key flow mirrors fusion-agent-studio shell_registry.py
 (= gateway `web_shell.admin_key`, in `/opt/fusion-ops/env/fusion-ops.env`,
 never committed); the gateway-issued fm- key from the response (`raw_key`)
 is persisted 0600 to `~/.fusion-ops/web_module_key` and used for later
-heartbeats. A 403/403+ heartbeat falls back to re-registration (gateway
-#369 self-heal). Env-gated — unset admin key disables the loop entirely
-(log only). Registration payload matches the live manifest
-(id `fusion-ops`, entry `/shell/fusion-ops/`, upstream `:11400`,
-category `governance`).
+heartbeats. A 403/404 heartbeat triggers an explicit admin-plane key
+rotation (`POST /api/v1/shell/manifests/fusion-ops/key/rotate`, issue #39):
+the returned plaintext is persisted and confirmed with a fresh heartbeat —
+this heals stale-key loops where the gateway suppresses rotation on plain
+admin re-register (gateway #468). Older gateways without the rotate route
+fall back to plain re-registration (gateway #369 self-heal). Env-gated —
+unset admin key disables the loop entirely (log only). Registration payload
+matches the live manifest (id `fusion-ops`, entry `/shell/fusion-ops/`,
+upstream `:11400`, category `governance`).
+
+### Shell module entry document (issue #39)
+
+The gateway shell proxy rewrites `/shell/fusion-ops/...` to the upstream
+root, so the API server serves a self-contained HTML module document at
+`GET /` (`internal/api/module.go`, no external assets, dark-mode aware):
+it lists the latest reports and loads bodies client-side through the same
+gateway-fronted `/api/reports` path. Without this route the proxy surfaced
+404 while the registry reported online. All other unmatched paths still
+answer 404.
 
 ### Ops reports (issue #24)
 

@@ -41,6 +41,7 @@ func (s *Server) Handler() http.Handler { return s.routes() }
 
 func (s *Server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", s.handleModuleDocument)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/clusters", s.handleClusters)
 	mux.HandleFunc("POST /api/clusters/backfill", s.handleBackfill)
