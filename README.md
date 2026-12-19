@@ -149,6 +149,7 @@ Devices report progress via `task.event` frames (`started`/`running`, `awaiting_
 
 | Endpoint | Description |
 |---|---|
+| `GET /` | Shell module entry document (issue #39): self-contained HTML page listing the latest reports — the gateway proxy rewrites `/shell/fusion-ops/` to this upstream root |
 | `GET /healthz` | Liveness + DB ping |
 | `GET /api/clusters?threshold=5&hours=24` | Clusters ready for issue drafting (count >= threshold in window, or P0 singletons); output desensitized v1 |
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` — record drafted issue, stops re-drafting |

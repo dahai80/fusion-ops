@@ -114,6 +114,7 @@ go run ./cmd/fusion-broker
 
 | 端点 | 说明 |
 |---|---|
+| `GET /` | Shell 模块入口文档（issue #39）：自包含 HTML 页面，列出最新报告——网关代理把 `/shell/fusion-ops/` 重写到该上游根路径 |
 | `GET /healthz` | 存活检查 + DB ping |
 | `GET /api/clusters?threshold=5&hours=24` | 可起草 issue 的聚类（窗口内 count >= threshold，或 P0 单例）；输出为脱敏 v1 |
 | `POST /api/clusters/backfill` | `{"cluster_key","issue_url"}` —— 记录已起草 issue，停止重复起草 |
